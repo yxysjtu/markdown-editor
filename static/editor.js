@@ -486,6 +486,10 @@
       'Ctrl-S': function () { saveNow(); },
       'Cmd-S': function () { saveNow(); },
       'Ctrl-B': function (editor) { toggleBold(editor); },
+      'Ctrl-Space': function (editor) { // 手动打开提示：frontmatter 里是可以写的项，其他地方是表情
+        if (inFrontmatter(editor, editor.getCursor().line)) showFrontmatterHint(editor);
+        else if (emojiHint(editor)) editor.showHint({ hint: emojiHint, completeSingle: false });
+      },
       'Cmd-B': function (editor) { toggleBold(editor); }
     }
   });
@@ -615,9 +619,142 @@
   cm.on('inputRead', function (editor, change) {
     if (editor.state.completionActive || !emojiList || !editor.showHint) return;
     if (!/^[a-z0-9_+-]$/i.test(change.text.join('\n'))) return;
+    if (inFrontmatter(editor, editor.getCursor().line)) return; // 开头的信息里弹的是 frontmatter 的选项
     if (/\bcomment\b/.test(editor.getTokenAt(editor.getCursor()).type || '')) return; // 代码里不弹
     if (emojiHint(editor)) editor.showHint({ hint: emojiHint, completeSingle: false });
   });
+
+  // ---------- frontmatter：开头两条 --- 之间输入时弹出可以写的项和它们的值 ----------
+  // 行首打字母弹出名字（已经写过的不再列出），选中后接着弹出这一项的值；Ctrl+Space 随时打开。
+  // 模板名字和用过的标签来自 /api/frontmatter-options，打开文件时更新
+  var FRONTMATTER_KEYS = [
+    ['title', 'Title'], ['date', 'Date, YYYY-MM-DD'], ['tags', 'Tags, like [a, b]'],
+    ['summary', 'Summary on lists and cards'], ['template', 'Template'], ['author', 'Author'],
+    ['lang', 'Language of the template text'], ['abstract', 'Abstract (numbered templates)'],
+    ['keywords', 'Keywords (numbered templates)'], ['affiliation', 'Affiliation (numbered templates)'],
+    ['autocorrect', 'Fix capitals, lone i and spaces in English'], ['pdf-bookmarks', 'Bookmarks in exported PDF'],
+    ['style', 'Template options'], ['cover', 'Thumbnail on lists, or none'], ['visibility', 'Hide the page on the blog'],
+    ['status', 'Status label'], ['repo', 'Repository link'], ['file', 'Local file to open'],
+    ['sync', 'Copy the body from another file'], ['source', 'Original post link'],
+    ['extends', 'Template files: parent template'], ['css', 'Template files: CSS file']
+  ];
+  var frontmatterOptions = { templates: [], tags: [] };
+
+  function loadFrontmatterOptions() {
+    if (!root) return;
+    fetch('/api/frontmatter-options?root=' + encodeURIComponent(root)).then(function (r) { return r.json(); })
+      .then(function (data) { if (data && data.templates) frontmatterOptions = data; }).catch(function () {});
+  }
+
+  function frontmatterEnd(editor) { // 结束的 --- 在第几行；没有 frontmatter 时是 -1，还没写结束行时是文件末尾
+    if (!/^---\s*$/.test(editor.getLine(0) || '')) return -1;
+    for (var i = 1; i < editor.lineCount(); i++) if (/^---\s*$/.test(editor.getLine(i))) return i;
+    return editor.lineCount();
+  }
+
+  function inFrontmatter(editor, line) {
+    var end = frontmatterEnd(editor);
+    return end > 0 && line > 0 && line < end;
+  }
+
+  function today() {
+    var now = new Date();
+    return now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+  }
+
+  function frontmatterValues(key) {
+    var bases = ['none', 'numbered'];
+    return {
+      template: frontmatterOptions.templates.filter(function (name) { return name !== 'numbered'; }).concat(bases),
+      extends: bases.concat(frontmatterOptions.templates.filter(function (name) { return name !== 'numbered'; })),
+      visibility: ['public', 'private'], lang: ['en', 'zh'], autocorrect: ['true', 'false'],
+      'pdf-bookmarks': ['true', 'false'], cover: ['none'], date: [today()], tags: frontmatterOptions.tags,
+      status: ['进行中', '暂停', '已完成']
+    }[key] || null;
+  }
+
+  function hintItem(text, label, note) {
+    return {
+      text: text,
+      render: function (element) {
+        element.appendChild(document.createTextNode(label));
+        if (note) {
+          var small = document.createElement('span');
+          small.className = 'hint-note';
+          small.textContent = note;
+          element.appendChild(small);
+        }
+      }
+    };
+  }
+
+  function frontmatterHint(editor) {
+    var cursor = editor.getCursor();
+    if (!inFrontmatter(editor, cursor.line)) return null;
+    var before = editor.getLine(cursor.line).slice(0, cursor.ch);
+    var keyMatch = /^([A-Za-z][\w-]*)?$/.exec(before);
+    if (keyMatch && editor.getLine(cursor.line).slice(cursor.ch).indexOf(':') === -1) {
+      var typed = (keyMatch[1] || '').toLowerCase();
+      var used = {};
+      for (var i = 1; i < frontmatterEnd(editor); i++) {
+        var name = /^([A-Za-z][\w-]*)\s*:/.exec(editor.getLine(i));
+        if (name && i !== cursor.line) used[name[1]] = true;
+      }
+      var keys = FRONTMATTER_KEYS.filter(function (key) { return key[0].indexOf(typed) === 0 && !used[key[0]]; });
+      if (!keys.length) return null;
+      var result = {
+        list: keys.map(function (key) { return hintItem(key[0] + ': ', key[0], key[1]); }),
+        from: CodeMirror.Pos(cursor.line, 0),
+        to: cursor
+      };
+      CodeMirror.on(result, 'pick', function () { // 选了名字，接着弹出它的值
+        setTimeout(function () { showFrontmatterHint(editor); }, 0);
+      });
+      return result;
+    }
+    var valueMatch = /^([A-Za-z][\w-]*):[ \t]*(.*)$/.exec(before);
+    var values = valueMatch && frontmatterValues(valueMatch[1]);
+    if (!values || !values.length) return null;
+    var rest = valueMatch[2];
+    var part = rest;
+    var wrap = false;
+    if (valueMatch[1] === 'tags') { // [a, b] 里正在写的那一个；还什么都没写时插入 [标签]
+      part = /(?:^\[?|,)\s*([^,\[\]]*)$/.exec(rest);
+      part = part ? part[1] : '';
+      wrap = rest === '';
+      var written = rest.split(/[\[\],]/).map(function (tag) { return tag.trim(); });
+      values = values.filter(function (tag) { return written.indexOf(tag) === -1; });
+    }
+    var lower = part.toLowerCase();
+    var list = values.filter(function (value) { return value.toLowerCase().indexOf(lower) === 0 && value !== part; });
+    if (!list.length) return null;
+    var from = CodeMirror.Pos(cursor.line, cursor.ch - part.length);
+    return {
+      list: list.map(function (value) {
+        var item = hintItem(wrap ? '[' + value + ']' : value, value);
+        if (wrap) item.hint = function (cmInstance, data, completion) { // 光标停在 ] 前面，可以接着写 , 下一个
+          cmInstance.replaceRange(completion.text, data.from, data.to);
+          cmInstance.setCursor(CodeMirror.Pos(data.from.line, data.from.ch + completion.text.length - 1));
+        };
+        return item;
+      }),
+      from: from,
+      to: cursor
+    };
+  }
+
+  function showFrontmatterHint(editor) {
+    if (!editor.showHint || editor.getOption('readOnly')) return;
+    if (frontmatterHint(editor)) editor.showHint({ hint: frontmatterHint, completeSingle: false });
+  }
+
+  cm.on('inputRead', function (editor, change) {
+    if (!inFrontmatter(editor, editor.getCursor().line)) return;
+    if (!/^[\w\-:, \[]$/.test(change.text.join('\n'))) return;
+    // 打空格或逗号时，原来的列表会先关掉，所以等它关完再看要不要弹新的
+    setTimeout(function () { if (!editor.state.completionActive) showFrontmatterHint(editor); }, 0);
+  });
+  cm.on('swapDoc', loadFrontmatterOptions); // 打开文件时更新模板和标签
 
   // ---------- 文件树 ----------
   function renderTree(items, parent) {

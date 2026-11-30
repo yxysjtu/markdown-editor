@@ -46,6 +46,7 @@ STATIC_FILES = {
     "/editor.css": ("editor.css", "text/css; charset=utf-8"),
     "/document.css": ("document.css", "text/css; charset=utf-8"),
 }
+FRONTMATTER_SCAN_LIMIT = 5000  # 收集标签时最多看这么多个 Markdown 文件
 SKIP_DIRS = {"node_modules", "__pycache__", "venv"}  # 依赖和缓存，里面的 Markdown 不是你写的
 MAX_TREE_ENTRIES = 50000  # 不小心打开整个硬盘时，不至于一直卡住
 MAX_RECENT = 8
@@ -171,6 +172,33 @@ def clean_preferences(data):
         # 新增：返回合法的路径模式
         "image_save_base": save_base if valid_save_base else DEFAULT_PREFERENCES["image_save_base"],
     }
+
+
+def api_frontmatter_options(root):
+    """写 frontmatter 时弹出的选项：能用的模板名字，以及打开的文件夹里已经用过的标签（用得多的排前面）。
+    每个文件只读开头一小段，大文件夹也很快；跳过点开头的文件夹和依赖文件夹，不会走进书架的电子书链接。"""
+    base = workspace(root)
+    counts = {}
+    markdown = (path for path in walk_files(base) if path.suffix.lower() in MARKDOWN_SUFFIXES)
+    for index, path in enumerate(markdown):
+        if index >= FRONTMATTER_SCAN_LIMIT:
+            break
+        try:
+            with open(path, encoding="utf-8-sig") as file:
+                head = file.read(4096)  # 文本模式读，换行已经统一
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not head.startswith("---"):
+            continue
+        tags = template_loader.split_frontmatter(head)[0].get("tags")
+        if isinstance(tags, str):
+            tags = tags.split(",")
+        for tag in tags if isinstance(tags, list) else []:
+            name = str(tag).strip() if isinstance(tag, (str, int, float)) else ""
+            if name:
+                counts[name] = counts.get(name, 0) + 1
+    return {"templates": template_loader.template_names(root).split(", "),
+            "tags": sorted(counts, key=lambda name: (-counts[name], name.lower()))}
 
 
 def api_emoji():
@@ -739,6 +767,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, api_read_preferences())
         elif url.path == "/api/emoji":
             self.send_json(200, api_emoji())
+        elif url.path == "/api/frontmatter-options":
+            self.send_json(200, api_frontmatter_options(query.get("root")))
         elif url.path == "/api/tree":
             self.send_json(200, api_tree(query.get("root")))
         elif url.path == "/api/folder-info":

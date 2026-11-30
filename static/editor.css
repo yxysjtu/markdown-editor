@@ -234,3 +234,5 @@ body.no-file .doc { display: none; }
 .CodeMirror-hint { padding: 2px 10px 2px 6px; border-radius: 4px; color: var(--text); }
 li.CodeMirror-hint-active { background: #dcdcdc; color: var(--text); }
 .emoji-hint-char { display: inline-block; width: 1.8em; text-align: center; }
+
+.hint-note { margin-left: 1.4em; color: var(--muted); font-size: 12px; } /* frontmatter 提示里每一项的说明 */
