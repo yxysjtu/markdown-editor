@@ -12,3 +12,13 @@
 | `article-roman-bolditalic.woff2` | lmroman10-bolditalic | 粗斜体 |
 | `article-title-regular.woff2` | lmroman17-regular | 文章题目 |
 | `article-mono-regular.woff2` | lmmono10-regular | 代码 |
+
+`resume` 模板用的字体从 Libertinus（Linux Libertine 和 Biolinum 的延续版本）裁剪而来，做法同上，名字改成 Resume Serif 和 Resume Sans。按 SIL Open Font License 发布，许可证见 `LIBERTINUS-OFL.txt`。
+
+| 文件 | 原字体 | 用途 |
+| --- | --- | --- |
+| `resume-serif-regular.woff2` | LibertinusSerif-Regular | 正文 |
+| `resume-serif-bold.woff2` | LibertinusSerif-Bold | 机构名、粗体 |
+| `resume-serif-italic.woff2` | LibertinusSerif-Italic | 斜体 |
+| `resume-serif-bolditalic.woff2` | LibertinusSerif-BoldItalic | 粗斜体 |
+| `resume-sans-bold.woff2` | LibertinusSans-Bold | 姓名和栏目标题 |
