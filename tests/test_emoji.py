@@ -23,6 +23,14 @@ class Emoji(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(md.renderInline(source), expected)
 
+    def test_every_suggested_name_renders(self):
+        """编辑区弹出的列表来自 /api/emoji，选中后插入 :名字:，每一个都要能在预览里变成表情。"""
+        import editor
+        md = md_render.make_markdown()
+        for name, emoji in editor.api_emoji()["emoji"].items():
+            with self.subTest(name=name):
+                self.assertEqual(md.renderInline(f"好 :{name}: 好"), f"好 {emoji} 好")
+
 
 if __name__ == "__main__":
     unittest.main()

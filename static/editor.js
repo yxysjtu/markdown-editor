@@ -484,8 +484,139 @@
       Tab: function (editor) { indentLines(editor, 1); },
       'Shift-Tab': function (editor) { indentLines(editor, -1); },
       'Ctrl-S': function () { saveNow(); },
-      'Cmd-S': function () { saveNow(); }
+      'Cmd-S': function () { saveNow(); },
+      'Ctrl-B': function (editor) { toggleBold(editor); },
+      'Cmd-B': function (editor) { toggleBold(editor); }
     }
+  });
+
+  // ---------- 字数：编辑区底部 ----------
+  // 中日韩文字一个字算一个词，英文和数字按单词算，和 Word 统计中英混排的方式一样。
+  // 不算 frontmatter、HTML 注释和标签、图片、链接地址和 Markdown 的标记符号；字符数不算空白
+  var wordCount = document.createElement('div');
+  wordCount.id = 'word-count';
+  wordCount.className = 'word-count';
+  document.getElementById('editor-pane').appendChild(wordCount);
+  var CJK_CHAR = /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]/g;
+  var LATIN_WORD = /[A-Za-z0-9À-ɏ]+(?:['’.\-][A-Za-z0-9À-ɏ]+)*/g;
+  var wordCountTimer = null;
+
+  function countText(text) {
+    text = text
+      .replace(/^﻿?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/<[^>\n]+>/g, '')
+      .replace(/[*#>`~|]/g, ' ');
+    var cjk = (text.match(CJK_CHAR) || []).length;
+    var latin = (text.replace(CJK_CHAR, ' ').match(LATIN_WORD) || []).length;
+    return { words: cjk + latin, chars: text.replace(/\s/g, '').length };
+  }
+
+  function updateWordCount() {
+    if (!current) { wordCount.textContent = ''; return; }
+    var total = countText(cm.getValue());
+    var picked = cm.somethingSelected() ? countText(cm.getSelections().join('\n')) : null;
+    var format = function (n) { return n.toLocaleString('en-US'); };
+    wordCount.textContent = picked
+      ? format(picked.words) + ' of ' + format(total.words) + ' words · ' + format(picked.chars) + ' of ' + format(total.chars) + ' characters'
+      : format(total.words) + ' words · ' + format(total.chars) + ' characters';
+  }
+
+  function scheduleWordCount() {
+    clearTimeout(wordCountTimer);
+    wordCountTimer = setTimeout(updateWordCount, 200);
+  }
+  cm.on('change', scheduleWordCount);
+  cm.on('cursorActivity', scheduleWordCount); // 选中一段时显示这段的字数
+  cm.on('swapDoc', scheduleWordCount); // 打开或关掉文件
+
+  // ---------- 加粗：选中文字按 Ctrl+B ----------
+  // 没加粗的加上 **，已经加粗的（选中了 **粗体**，或选中的是 ** 里面的字）去掉；没选中文字时插入 **** 并把光标放在中间
+  function wrapBold(text) {
+    var bold = /^(\s*)\*\*([\s\S]+)\*\*(\s*)$/.exec(text);
+    if (bold) return { text: bold[1] + bold[2] + bold[3], start: bold[1].length, end: bold[1].length + bold[2].length };
+    // 两边的空格留在星号外面：** 里面贴着空格就不算粗体了
+    var lead = /^\s*/.exec(text)[0];
+    var trail = /\s*$/.exec(text.slice(lead.length))[0];
+    var core = text.slice(lead.length, text.length - trail.length);
+    return { text: lead + '**' + core + '**' + trail, start: lead.length + 2, end: lead.length + 2 + core.length };
+  }
+
+  function toggleBold(editor) {
+    if (editor.getOption('readOnly')) return;
+    var ranges = editor.listSelections();
+    if (ranges.length > 1) { // 多处选中时每处各自加粗或去掉
+      editor.replaceSelections(editor.getSelections().map(function (text) { return wrapBold(text).text; }), 'around');
+      return;
+    }
+    var from = ranges[0].from();
+    var to = ranges[0].to();
+    var line = editor.getLine(from.line);
+    var inside = from.line === to.line && to.ch > from.ch && line.slice(from.ch - 2, from.ch) === '**' &&
+      line.slice(to.ch, to.ch + 2) === '**' && from.ch >= 2;
+    editor.operation(function () {
+      if (inside) { // 选中的是 **粗体** 里面的字：去掉两边的星号，选区不变
+        editor.replaceRange('', to, CodeMirror.Pos(to.line, to.ch + 2));
+        editor.replaceRange('', CodeMirror.Pos(from.line, from.ch - 2), from);
+        editor.setSelection(CodeMirror.Pos(from.line, from.ch - 2), CodeMirror.Pos(to.line, to.ch - 2));
+        return;
+      }
+      var start = editor.indexFromPos(from);
+      var result = wrapBold(editor.getRange(from, to));
+      editor.replaceRange(result.text, from, to);
+      editor.setSelection(editor.posFromIndex(start + result.start), editor.posFromIndex(start + result.end));
+    });
+  }
+
+  // ---------- 表情：输入 :名字 时弹出可选的表情 ----------
+  // 规则和预览一样：冒号前面不能紧挨英文字母或数字（a:b、12:30 不弹），可以挨着中文。
+  // 冒号后面至少打一个字母才弹，免得每个冒号都弹。上下键选，Enter 或 Tab 插入 :名字:，Esc 关掉
+  var EMOJI_BEFORE_CURSOR = /(^|[^A-Za-z0-9_:]):([a-z0-9_+-]+)$/i;
+  var EMOJI_LIMIT = 30;
+  var emojiList = null; // [[名字, 表情], ...]
+  fetch('/api/emoji').then(function (r) { return r.json(); }).then(function (data) {
+    emojiList = Object.keys(data.emoji).sort().map(function (name) { return [name, data.emoji[name]]; });
+  }).catch(function () {});
+
+  function emojiHint(editor) {
+    var cursor = editor.getCursor();
+    var match = EMOJI_BEFORE_CURSOR.exec(editor.getLine(cursor.line).slice(0, cursor.ch));
+    if (!match || !emojiList) return null;
+    var query = match[2].toLowerCase();
+    var starts = [];
+    var words = []; // 名字里某个词以它开头：:face 也能找到 thinking_face
+    emojiList.forEach(function (item) {
+      if (item[0].indexOf(query) === 0) starts.push(item);
+      else if (item[0].indexOf('_' + query) !== -1) words.push(item);
+    });
+    starts.sort(function (a, b) { return a[0].length - b[0].length || (a[0] < b[0] ? -1 : 1); });
+    var picked = starts.concat(words).slice(0, EMOJI_LIMIT);
+    if (!picked.length) return null;
+    return {
+      list: picked.map(function (item) {
+        return {
+          text: ':' + item[0] + ':',
+          render: function (element) {
+            var emoji = document.createElement('span');
+            emoji.className = 'emoji-hint-char';
+            emoji.textContent = item[1];
+            element.appendChild(emoji);
+            element.appendChild(document.createTextNode(item[0]));
+          }
+        };
+      }),
+      from: CodeMirror.Pos(cursor.line, cursor.ch - match[2].length - 1),
+      to: cursor
+    };
+  }
+
+  cm.on('inputRead', function (editor, change) {
+    if (editor.state.completionActive || !emojiList || !editor.showHint) return;
+    if (!/^[a-z0-9_+-]$/i.test(change.text.join('\n'))) return;
+    if (/\bcomment\b/.test(editor.getTokenAt(editor.getCursor()).type || '')) return; // 代码里不弹
+    if (emojiHint(editor)) editor.showHint({ hint: emojiHint, completeSingle: false });
   });
 
   // ---------- 文件树 ----------

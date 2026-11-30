@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from pygments.formatters import HtmlFormatter
 
 from doc_render import render_body
+from emoji_names import EMOJI
 import template_loader
 from paths import MARKDOWN_SUFFIXES, ApiError, content_path, markdown_path, read_markdown, workspace
 
@@ -170,6 +171,11 @@ def clean_preferences(data):
         # 新增：返回合法的路径模式
         "image_save_base": save_base if valid_save_base else DEFAULT_PREFERENCES["image_save_base"],
     }
+
+
+def api_emoji():
+    """编辑区输入 :名字 时弹出的表情列表，和预览认识的名字是同一份。"""
+    return {"emoji": EMOJI}
 
 
 def api_read_preferences():
@@ -731,6 +737,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, api_recent())
         elif url.path == "/api/preferences":
             self.send_json(200, api_read_preferences())
+        elif url.path == "/api/emoji":
+            self.send_json(200, api_emoji())
         elif url.path == "/api/tree":
             self.send_json(200, api_tree(query.get("root")))
         elif url.path == "/api/folder-info":

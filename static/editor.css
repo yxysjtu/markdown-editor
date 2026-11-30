@@ -107,7 +107,9 @@ body.no-file .doc { display: none; }
 
 /* 编辑区 */
 .CodeMirror, .pref-sample { font: var(--editor-font-size, 14px)/1.65 Consolas, Menlo, "Microsoft YaHei", "PingFang SC", monospace; color: var(--text); }
-.CodeMirror { height: 100%; }
+.CodeMirror { height: calc(100% - 26px); } /* 底部留给字数 */
+/* 编辑区底部的字数 */
+.word-count { position: absolute; left: 0; right: 0; bottom: 0; height: 26px; padding: 0 14px; border-top: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 12px; line-height: 25px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .CodeMirror-gutters { border-right: 1px solid var(--border); background: var(--bg); }
 .CodeMirror-linenumber { color: #aaa; }
 
@@ -226,3 +228,9 @@ body.no-file .doc { display: none; }
 
 /* 预览区 */
 .preview-error { max-width: 760px; margin: 0 auto 16px; padding: 10px 14px; border: 1px solid #e3b4ae; border-radius: var(--radius); background: #fdf3f1; color: #a33; font-size: 13px; white-space: pre-wrap; }
+
+/* 输入 :名字 时弹出的表情列表 */
+.CodeMirror-hints { z-index: 50; max-height: 16em; padding: 4px; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, .12); font: 13px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.CodeMirror-hint { padding: 2px 10px 2px 6px; border-radius: 4px; color: var(--text); }
+li.CodeMirror-hint-active { background: #dcdcdc; color: var(--text); }
+.emoji-hint-char { display: inline-block; width: 1.8em; text-align: center; }

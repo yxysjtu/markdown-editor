@@ -27,6 +27,9 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.7 Inte
 .prose > :first-child { margin-top: 0; }
 .prose a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .prose img { max-width: 100%; height: auto; }
+/* 本地视频不超过正文宽度，竖拍的视频也不超过一屏高 */
+.prose video { display: block; max-width: 100%; max-height: 80vh; height: auto; margin: 1em 0; background: #000; }
+.prose audio { display: block; max-width: 100%; }
 .prose blockquote { margin: 1em 0; padding: 2px 16px; border-left: 3px solid var(--border); color: #555; }
 .prose hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
 .prose li > p { margin: .3em 0; }
