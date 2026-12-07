@@ -135,8 +135,10 @@ class Inheritance(RenderTest):
     def test_css_order_is_base_then_parent_then_child(self):
         css = self.render("---\ntemplate: ./dept.md\n---\nx")["template_css"]
         self.assertEqual(css.count(SCOPE), 3)
-        self.assertLess(css.index(".figure-group"), css.index(".doc-title"))
-        self.assertLess(css.index(".doc-title"), css.index("var(--dept-color)"))
+        self.assertLess(css.index(".figure-group"), css.index(".doc-affiliation"))  # .doc-affiliation 只在 report.css 里
+        self.assertLess(css.index(".doc-affiliation"), css.index("var(--dept-color)"))
+        # numbered 给题目的默认样式写在最前面，report 自己的题目样式在后面，能盖过它
+        self.assertLess(css.index("font-weight: 700"), css.index(".doc-affiliation"))
 
     def test_lang_and_bookmarks_inherit(self):
         data = self.render("---\ntemplate: ./dept.md\n---\nx")

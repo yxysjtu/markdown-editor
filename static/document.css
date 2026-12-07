@@ -34,8 +34,15 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.7 Inte
 .prose hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
 .prose li > p { margin: .3em 0; }
 .prose code { padding: 1px 5px; border-radius: 4px; background: var(--surface); font: .9em/1.5 Consolas, Menlo, "Courier New", monospace; }
+/* ==高亮== 的文字：浅橙色背景。博客的 _theme/style.css 里有同样一条 */
+.prose mark { padding: 0 .1em; border-radius: 2px; background: #ffe0b2; color: inherit; }
 .prose pre { overflow-x: auto; padding: 14px 16px; border-radius: var(--radius); background: var(--surface); line-height: 1.5; }
 .prose pre code { padding: 0; background: none; font-size: 14px; }
+/* 折叠区域：浅灰底，和正文分开；里面的代码块用白底，才不会和灰底混在一起 */
+.prose details { margin: 1em 0; padding: 8px 16px; border-radius: var(--radius); background: var(--surface); }
+.prose details > summary { cursor: pointer; font-weight: 600; }
+.prose details[open] > summary { margin-bottom: .5em; }
+.prose details pre { background: var(--bg); }
 .prose table { display: block; overflow-x: auto; border-collapse: collapse; margin: 1em 0; }
 .prose th, .prose td { padding: 6px 12px; border: 1px solid var(--border); text-align: left; }
 .prose th { background: var(--surface); }

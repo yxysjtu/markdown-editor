@@ -51,7 +51,9 @@ body.tree-collapsed .tree-rail { display: flex; align-items: flex-start; }
 .preview-pane .doc { max-width: 760px; margin: 0 auto; }
 body.mode-edit .preview-wrap, body.mode-preview .editor-pane { display: none; }
 body.mode-preview .preview-wrap { border-left: 0; }
-/* 打开 HTML 文件时，网页铺满预览区，自己滚动 */
+/* 打开 HTML 文件时只看不改：没有编辑区和视图切换，网页铺满右边，自己滚动 */
+body.html-file .editor-pane, body.html-file .mode-switch { display: none; }
+body.html-file .preview-wrap { display: flex; border-left: 0; }
 body.html-file .preview-pane { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 body.html-file #toc { display: none; }
 .preview-frame { flex: 1; display: block; width: 100%; min-height: 0; border: 0; background: #fff; }
@@ -141,6 +143,7 @@ body.no-file .doc { display: none; }
 .cm-s-default .cm-quote { color: #757575; }
 .cm-s-default .cm-comment { color: #b3266b; }
 .cm-s-default .cm-math { color: #2e7d32; }
+.cm-s-default .cm-mark { background: #ffe0b2; } /* ==高亮==，和预览一样的浅橙色 */
 .cm-s-default .cm-comment.cm-math { color: #b3266b; } /* 代码里的 $ 不是公式 */
 .cm-s-default .cm-formatting-escape { color: #2e7d32; } /* 转义的 \ 和后面的符号 */
 .cm-s-default .cm-hr { color: #9a9a9a; }

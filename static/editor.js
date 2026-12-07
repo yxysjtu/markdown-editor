@@ -10,7 +10,7 @@
   var previewBody = document.getElementById('preview-body');
   var previewFrame = document.getElementById('preview-frame');
   function isHtml(path) { return /\.html?$/i.test(path || ''); }
-  function editingHtml() { return !!current && isHtml(current.path); }
+  function viewingHtml() { return !!current && isHtml(current.path); }
   var previewError = document.getElementById('preview-error');
 
   var cm = null;
@@ -222,7 +222,7 @@
   // 表格行：以 | 开头的行，或 ---|--- 这样的分隔行。高亮只能看当前行，所以不带首尾 | 的表格只有分隔行会上色
   var TABLE_LINE = /^\s*\||^\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/;
 
-  // 在 Markdown 高亮上叠加公式和表格：$$...$$ 可以跨行；$...$ 的判断和预览一致，所以“$5 和 $6”不算公式
+  // 在 Markdown 高亮上叠加公式、==高亮== 和表格：$$...$$ 可以跨行；$...$ 的判断和预览一致，所以“$5 和 $6”不算公式
   CodeMirror.defineMode('markdown-editor', function (config) {
     var base = CodeMirror.getMode(config, {
       name: 'yaml-frontmatter',
@@ -245,8 +245,10 @@
         if (stream.match(/^\\./)) return plain;
         var afterDigit = /\d/.test(stream.string.charAt(stream.pos - 1));
         if (stream.peek() === '$' && !afterDigit && stream.match(/^\$(?:[^$\\]|\\.)+?\$(?!\d)/)) return 'math';
+        // ==高亮==：和预览一样，== 要紧贴文字，所以 a == b 不算
+        if (stream.peek() === '=' && stream.match(/^==(?=[^\s=])(?:[^=]|=(?!=))*?[^\s=]==(?!=)/)) return 'mark';
         stream.next();
-        stream.eatWhile(/[^$\\]/);
+        stream.eatWhile(/[^$\\=]/);
         return plain;
       }
     }, true);
@@ -482,20 +484,19 @@
     readOnly: true,
     extraKeys: {
       Enter: function (editor) {
-        if (editingHtml()) editor.execCommand('newlineAndIndent');
-        else if (!handleTableEnter(editor)) editor.execCommand('newlineAndIndentContinueMarkdownList');
+        if (!handleTableEnter(editor)) editor.execCommand('newlineAndIndentContinueMarkdownList');
       },
       Tab: function (editor) { indentLines(editor, 1); },
       'Shift-Tab': function (editor) { indentLines(editor, -1); },
       'Ctrl-S': function () { saveNow(); },
       'Cmd-S': function () { saveNow(); },
-      'Ctrl-B': function (editor) { toggleBold(editor); },
+      'Ctrl-B': function (editor) { toggleWrap(editor, '**'); },
+      'Ctrl-H': function (editor) { toggleWrap(editor, '=='); }, // 高亮
       'Ctrl-Space': function (editor) { // 手动打开提示：frontmatter 里是可以写的项，其他地方是表情
-        if (editingHtml()) return;
         if (inFrontmatter(editor, editor.getCursor().line)) showFrontmatterHint(editor);
         else if (emojiHint(editor)) editor.showHint({ hint: emojiHint, completeSingle: false });
       },
-      'Cmd-B': function (editor) { toggleBold(editor); }
+      'Cmd-B': function (editor) { toggleWrap(editor, '**'); }
     }
   });
 
@@ -511,13 +512,13 @@
   var wordCountTimer = null;
 
   function countText(text) {
-    if (editingHtml()) text = text.replace(/<(head|style|script)\b[\s\S]*?<\/\1\s*>/gi, ' ');
     text = text
       .replace(/^﻿?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '')
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
       .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/<[^>\n]+>/g, '')
+      .replace(/==/g, ' ') // 高亮的记号
       .replace(/[*#>`~|]/g, ' ');
     var cjk = (text.match(CJK_CHAR) || []).length;
     var latin = (text.replace(CJK_CHAR, ' ').match(LATIN_WORD) || []).length;
@@ -542,39 +543,43 @@
   cm.on('cursorActivity', scheduleWordCount); // 选中一段时显示这段的字数
   cm.on('swapDoc', scheduleWordCount); // 打开或关掉文件
 
-  // ---------- 加粗：选中文字按 Ctrl+B ----------
-  // 没加粗的加上 **，已经加粗的（选中了 **粗体**，或选中的是 ** 里面的字）去掉；没选中文字时插入 **** 并把光标放在中间
-  function wrapBold(text) {
-    var bold = /^(\s*)\*\*([\s\S]+)\*\*(\s*)$/.exec(text);
-    if (bold) return { text: bold[1] + bold[2] + bold[3], start: bold[1].length, end: bold[1].length + bold[2].length };
-    // 两边的空格留在星号外面：** 里面贴着空格就不算粗体了
+  // ---------- 加粗和高亮：选中文字按 Ctrl+B 或 Ctrl+H ----------
+  // 没有的加上 ** 或 ==，已经有的（选中了 **粗体**，或选中的是记号里面的字）去掉；没选中文字时插入 **** 或 ==== 并把光标放在中间
+  function escapeRegExp(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+  function wrapText(text, marker) {
+    var m = escapeRegExp(marker);
+    var wrapped = new RegExp('^(\\s*)' + m + '([\\s\\S]+)' + m + '(\\s*)$').exec(text);
+    if (wrapped) return { text: wrapped[1] + wrapped[2] + wrapped[3], start: wrapped[1].length, end: wrapped[1].length + wrapped[2].length };
+    // 两边的空格留在记号外面：记号里面贴着空格就不算粗体或高亮了
     var lead = /^\s*/.exec(text)[0];
     var trail = /\s*$/.exec(text.slice(lead.length))[0];
     var core = text.slice(lead.length, text.length - trail.length);
-    return { text: lead + '**' + core + '**' + trail, start: lead.length + 2, end: lead.length + 2 + core.length };
+    return { text: lead + marker + core + marker + trail, start: lead.length + marker.length, end: lead.length + marker.length + core.length };
   }
 
-  function toggleBold(editor) {
-    if (editor.getOption('readOnly') || editingHtml()) return; // ** 只在 Markdown 里是粗体
+  function toggleWrap(editor, marker) {
+    if (editor.getOption('readOnly')) return;
+    var size = marker.length;
     var ranges = editor.listSelections();
-    if (ranges.length > 1) { // 多处选中时每处各自加粗或去掉
-      editor.replaceSelections(editor.getSelections().map(function (text) { return wrapBold(text).text; }), 'around');
+    if (ranges.length > 1) { // 多处选中时每处各自加上或去掉
+      editor.replaceSelections(editor.getSelections().map(function (text) { return wrapText(text, marker).text; }), 'around');
       return;
     }
     var from = ranges[0].from();
     var to = ranges[0].to();
     var line = editor.getLine(from.line);
-    var inside = from.line === to.line && to.ch > from.ch && line.slice(from.ch - 2, from.ch) === '**' &&
-      line.slice(to.ch, to.ch + 2) === '**' && from.ch >= 2;
+    var inside = from.line === to.line && to.ch > from.ch && from.ch >= size &&
+      line.slice(from.ch - size, from.ch) === marker && line.slice(to.ch, to.ch + size) === marker;
     editor.operation(function () {
-      if (inside) { // 选中的是 **粗体** 里面的字：去掉两边的星号，选区不变
-        editor.replaceRange('', to, CodeMirror.Pos(to.line, to.ch + 2));
-        editor.replaceRange('', CodeMirror.Pos(from.line, from.ch - 2), from);
-        editor.setSelection(CodeMirror.Pos(from.line, from.ch - 2), CodeMirror.Pos(to.line, to.ch - 2));
+      if (inside) { // 选中的是 **粗体** 或 ==高亮== 里面的字：去掉两边的记号，选区不变
+        editor.replaceRange('', to, CodeMirror.Pos(to.line, to.ch + size));
+        editor.replaceRange('', CodeMirror.Pos(from.line, from.ch - size), from);
+        editor.setSelection(CodeMirror.Pos(from.line, from.ch - size), CodeMirror.Pos(to.line, to.ch - size));
         return;
       }
       var start = editor.indexFromPos(from);
-      var result = wrapBold(editor.getRange(from, to));
+      var result = wrapText(editor.getRange(from, to), marker);
       editor.replaceRange(result.text, from, to);
       editor.setSelection(editor.posFromIndex(start + result.start), editor.posFromIndex(start + result.end));
     });
@@ -623,7 +628,7 @@
   }
 
   cm.on('inputRead', function (editor, change) {
-    if (editor.state.completionActive || !emojiList || !editor.showHint || editingHtml()) return;
+    if (editor.state.completionActive || !emojiList || !editor.showHint) return;
     if (!/^[a-z0-9_+-]$/i.test(change.text.join('\n'))) return;
     if (inFrontmatter(editor, editor.getCursor().line)) return; // 开头的信息里弹的是 frontmatter 的选项
     if (/\bcomment\b/.test(editor.getTokenAt(editor.getCursor()).type || '')) return; // 代码里不弹
@@ -755,7 +760,7 @@
   }
 
   cm.on('inputRead', function (editor, change) {
-    if (editingHtml() || !inFrontmatter(editor, editor.getCursor().line)) return;
+    if (!inFrontmatter(editor, editor.getCursor().line)) return;
     if (!/^[\w\-:, \[]$/.test(change.text.join('\n'))) return;
     // 打空格或逗号时，原来的列表会先关掉，所以等它关完再看要不要弹新的
     setTimeout(function () { if (!editor.state.completionActive) showFrontmatterHint(editor); }, 0);
@@ -859,7 +864,8 @@
           document.title = current.path.split('/').pop() + ' · Markdown Editor';
           history.replaceState(null, '', location.search + '#' + encodeURIComponent(current.path));
           // 新位置有同名图片时，服务器给图片换了名字并改了文件里的引用，要重新读进来
-          if (data.images && data.images.rewritten) reload = reloadFromDisk();
+          if (viewingHtml()) reload = showHtmlFile(current.path); // 网页换了地方，从新地址打开
+          else if (data.images && data.images.rewritten) reload = reloadFromDisk();
           else renderPreview(); // 图片的相对路径变了
         }
         selection = new Set(Array.from(selection, function (path) {
@@ -875,7 +881,7 @@
       showStatus(err.message, true);
       return null;
     }).then(function (result) {
-      if (affectsCurrent) cm.setOption('readOnly', false);
+      if (affectsCurrent) cm.setOption('readOnly', viewingHtml()); // HTML 一直只看不改
       return result;
     });
   }
@@ -1301,7 +1307,7 @@
       });
       if (affectsCurrent) {
         if (deleted.some(function (target) { return isInside(current.path, target); })) closeCurrentFile();
-        else cm.setOption('readOnly', false); // 没删成，继续编辑
+        else cm.setOption('readOnly', viewingHtml()); // 没删成，继续编辑
       }
       if (firstError) {
         showStatus(paths.length === 1 ? firstError : 'Moved ' + deleted.length + ' of ' + paths.length + ' items to the Recycle Bin: ' + firstError, true);
@@ -1586,8 +1592,6 @@
         var before = position.ch > 0 ? '\n\n' : '';
         var after = position.ch < line.length ? '\n\n' : '';
         doc.replaceRange(before + '<video controls preload="metadata" src="' + saved.link + '"></video>' + after, position);
-      } else if (isHtml(path)) {
-        doc.replaceRange('<img src="' + saved.link + '" alt="">', position);
       } else {
         doc.replaceRange('![](' + saved.link + ')', position);
       }
@@ -1622,7 +1626,7 @@
 
   cm.on('paste', function (editor, event) {
     var clipboard = event.clipboardData;
-    if (!clipboard || !current) return;
+    if (!clipboard || !current || viewingHtml()) return;
     var files = clipboardFiles(clipboard);
     if (!files.length) return;
     var hasText = Array.prototype.indexOf.call(clipboard.types, 'text/plain') !== -1;
@@ -1651,10 +1655,11 @@
     saved = data.content;
     document.body.classList.remove('no-file');
     cm.setOption('readOnly', false);
-    exportToggle.disabled = isHtml(data.path); // 导出是把 Markdown 排版成网页或 PDF，HTML 本身就是网页
+    exportToggle.disabled = false;
     openFindButton.disabled = false;
+    showHtmlPreview(false);
     // 换一个文档，撤销不会跨文件
-    cm.swapDoc(CodeMirror.Doc(data.content, isHtml(data.path) ? 'htmlmixed' : 'markdown-editor'));
+    cm.swapDoc(CodeMirror.Doc(data.content, 'markdown-editor'));
     filePath.textContent = data.path;
     document.title = data.path.split('/').pop() + ' · Markdown Editor';
     showStatus('Saved');
@@ -1673,6 +1678,7 @@
       return saveNow();
     }).then(function (ok) {
       if (!ok) return; // 没保存成功就不切换，否则改动会丢
+      if (isHtml(path)) return showHtmlFile(path);
       return request(fileUrl(path)).then(function (data) {
         showFile(data);
         previewPane.scrollTop = 0;
@@ -1768,13 +1774,44 @@
   }
 
   // ---------- 预览 ----------
-  // ---------- 预览 HTML 文件 ----------
-  // 网页放进一个不能运行脚本的 iframe；加上 <base>，网页里用相对路径写的图片和样式就从文件旁边读
+  // ---------- 查看 HTML 文件 ----------
+  // HTML 文件只看不改：iframe 直接打开硬盘上的文件，网页里的脚本照常运行（MathJax、折叠、脚注弹框、自己写的脚本）。
+  // 服务端给这个网页加了 sandbox、不给 allow-same-origin，它被当成陌生网站，碰不到编辑器和文件。
+  // 文件被别的程序改了不会自动刷新，刷新编辑器页面才更新
+  function showHtmlFile(path) {
+    return request('/api/mtime?root=' + encodeURIComponent(root) + '&path=' + encodeURIComponent(path)).then(function (data) {
+      current = { path: path, mtime: data.mtime };
+      saved = '';
+      previewSeq++; // 丢弃还没回来的 Markdown 预览
+      clearTimeout(previewTimer);
+      document.body.classList.remove('no-file');
+      cm.swapDoc(CodeMirror.Doc('', 'markdown-editor'));
+      cm.setOption('readOnly', true);
+      exportToggle.disabled = true; // 导出是把 Markdown 排版成网页或 PDF，HTML 本身就是网页
+      closeExportMenu();
+      openFindButton.disabled = true;
+      closeFind();
+      filePath.textContent = path;
+      document.title = path.split('/').pop() + ' · Markdown Editor';
+      showStatus('View only');
+      if (location.hash.slice(1) !== encodeURIComponent(path)) {
+        history.replaceState(null, '', location.search + '#' + encodeURIComponent(path));
+      }
+      markActive();
+      previewError.hidden = true;
+      previewBody.textContent = '';
+      buildToc(); // 没有标题，目录会收起来
+      showHtmlPreview(true);
+      previewFrame.src = '/raw/' + folderToken() + '/' + path.split('/').map(encodeURIComponent).join('/');
+      openFolders(parentOf(path));
+    });
+  }
+
   function showHtmlPreview(on) {
     document.body.classList.toggle('html-file', on);
+    if (!on && !previewFrame.hidden) previewFrame.src = 'about:blank'; // 关掉网页，里面的脚本也停下
     previewFrame.hidden = !on;
     document.getElementById('preview-doc').hidden = on;
-    if (!on) previewFrame.removeAttribute('srcdoc');
   }
 
   function folderToken() { // 和服务端 /raw/ 的写法对应：打开的文件夹路径的 URL 安全 base64
@@ -1784,148 +1821,8 @@
     return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
-  function withBase(html, path) {
-    var folder = path.split('/').slice(0, -1).map(encodeURIComponent).join('/');
-    var base = '<base href="/raw/' + folderToken() + '/' + (folder ? folder + '/' : '') + '">';
-    if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, function (tag) { return tag + base; });
-    if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, function (tag) { return tag + base; });
-    var doctype = /^\s*<!doctype[^>]*>/i.exec(html); // <base> 放在 doctype 前面，网页会变成怪异模式
-    return doctype ? doctype[0] + base + html.slice(doctype[0].length) : base + html;
-  }
-
-  function renderHtmlFile() {
-    previewSeq++; // 丢弃还没回来的 Markdown 预览
-    previewError.hidden = true;
-    previewBody.textContent = '';
-    buildToc(); // 没有标题，目录会收起来
-    var win = previewFrame.contentWindow;
-    var keep = !previewFrame.hidden && previewFrame.dataset.path === current.path && win ? { x: win.scrollX, y: win.scrollY } : null;
-    showHtmlPreview(true);
-    previewFrame.dataset.path = current.path;
-    previewFrame.onload = function () {
-      var page = previewFrame.contentWindow;
-      renderFrameMath(page.document);
-      if (keep) page.scrollTo(keep.x, keep.y); // 打字时预览会重新加载，停在原来的位置
-      page.document.addEventListener('click', frameLinkClick);
-      page.document.addEventListener('mouseover', frameFootnoteHover);
-      page.addEventListener('scroll', function () { // 弹框固定在窗口里，滚动后就不在编号旁边了
-        var popup = page.document.getElementById('md-editor-footnote');
-        if (popup) popup.remove();
-      });
-    };
-    previewFrame.srcdoc = withBase(cm.getValue(), current.path);
-  }
-
-  // Quarto 用 tippy 脚本在鼠标停在脚注编号上时弹出脚注，预览里脚本不运行，由编辑器来弹
-  function frameFootnoteHover(event) {
-    var doc = event.currentTarget;
-    var popup = doc.getElementById('md-editor-footnote');
-    if (popup && popup.contains(event.target)) return; // 鼠标移进弹框，弹框不消失，里面的链接才点得到
-    var ref = event.target.closest && event.target.closest('a.footnote-ref, a[role="doc-noteref"]');
-    var href = ref && ref.getAttribute('href') || '';
-    var note = href.charAt(0) === '#' && doc.getElementById(decodeURIComponent(href.slice(1)));
-    if (!note) {
-      if (popup) popup.remove();
-      return;
-    }
-    if (popup && popup.dataset.ref === href) return;
-    if (!popup) {
-      popup = doc.createElement('div');
-      popup.id = 'md-editor-footnote';
-      popup.style.cssText = 'position:fixed;z-index:2147483647;max-width:min(420px,90vw);padding:8px 12px;' +
-        'background:#fff;color:#212529;border:1px solid #ccc;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);' +
-        'font-size:.9em;line-height:1.5;text-align:left';
-      doc.body.appendChild(popup);
-    }
-    popup.dataset.ref = href;
-    popup.innerHTML = note.innerHTML;
-    Array.prototype.forEach.call(popup.querySelectorAll('.footnote-back, [role="doc-backlink"]'), function (back) { back.remove(); });
-    Array.prototype.forEach.call(popup.querySelectorAll('[id]'), function (el) { el.removeAttribute('id'); }); // 不和原来的脚注重复 id
-    var win = doc.defaultView;
-    var box = ref.getBoundingClientRect();
-    var left = Math.max(8, Math.min(box.left, win.innerWidth - popup.offsetWidth - 8));
-    var top = box.bottom; // 紧贴编号：中间留空，鼠标移向弹框时会经过空白，弹框就消失了
-    if (top + popup.offsetHeight > win.innerHeight && box.top - popup.offsetHeight > 0) top = box.top - popup.offsetHeight; // 下面放不下就放上面
-    popup.style.left = left + 'px';
-    popup.style.top = top + 'px';
-  }
-
-  // Quarto、Pandoc 导出的网页靠 MathJax 脚本显示公式，预览里脚本不运行，所以用编辑器自己的 KaTeX 来排
-  function renderFrameMath(doc) {
-    if (!window.renderMathInElement || !doc.body) return;
-    renderMathInElement(doc.body, {
-      delimiters: [
-        { left: '$$', right: '$$', display: true },
-        { left: '\\(', right: '\\)', display: false },
-        { left: '\\[', right: '\\]', display: true }
-      ],
-      throwOnError: false
-    });
-    if (!doc.body.querySelector('.katex')) return;
-    var css = doc.createElement('link');
-    css.rel = 'stylesheet';
-    css.href = KATEX_CSS;
-    (doc.head || doc.body).appendChild(css);
-  }
-
-  // Quarto 的折叠框和分页标签靠 Bootstrap 脚本切换，预览里脚本不运行，由编辑器来切换
-  function frameToggle(toggle) {
-    var doc = toggle.ownerDocument;
-    var selector = toggle.getAttribute('data-bs-target') || toggle.getAttribute('href') || '';
-    var targets = [];
-    try { targets = selector ? Array.prototype.slice.call(doc.querySelectorAll(selector)) : []; } catch (err) { return; }
-    var kind = toggle.getAttribute('data-bs-toggle');
-    if (kind === 'collapse') {
-      var open = !targets.some(function (el) { return el.classList.contains('show'); });
-      targets.forEach(function (el) { el.classList.toggle('show', open); });
-      toggle.classList.toggle('collapsed', !open);
-      toggle.setAttribute('aria-expanded', String(open));
-      return;
-    }
-    var nav = toggle.closest('.nav, [role="tablist"]'); // tab、pill：同一组里只显示一页
-    if (nav) {
-      Array.prototype.forEach.call(nav.querySelectorAll('[data-bs-toggle="' + kind + '"]'), function (other) {
-        other.classList.remove('active');
-        other.setAttribute('aria-selected', 'false');
-      });
-    }
-    toggle.classList.add('active');
-    toggle.setAttribute('aria-selected', 'true');
-    targets.forEach(function (pane) {
-      if (pane.parentElement) {
-        Array.prototype.forEach.call(pane.parentElement.children, function (sibling) { sibling.classList.remove('active', 'show'); });
-      }
-      pane.classList.add('active', 'show');
-    });
-  }
-
-  function frameLinkClick(event) { // 和 Markdown 预览里的链接一样：不让 iframe 跳走
-    var toggle = event.target.closest && event.target.closest('[data-bs-toggle="collapse"], [data-bs-toggle="tab"], [data-bs-toggle="pill"]');
-    if (toggle) {
-      event.preventDefault();
-      frameToggle(toggle);
-      return;
-    }
-    var link = event.target.closest && event.target.closest('a');
-    if (!link) return;
-    event.preventDefault();
-    var href = link.getAttribute('href') || '';
-    var page = previewFrame.contentWindow;
-    if (href.charAt(0) === '#') {
-      var target = page.document.getElementById(decodeURIComponent(href.slice(1)));
-      if (target) target.scrollIntoView();
-    } else if (/^https?:/i.test(href)) {
-      window.open(href, '_blank', 'noopener');
-    } else if (/\.(md|markdown|html?)(#.*)?$/i.test(href)) {
-      var path = resolveLink(href);
-      if (path) openFile(path);
-    }
-  }
-
   function renderPreview() {
-    if (!current) return;
-    if (editingHtml()) { renderHtmlFile(); return; }
-    showHtmlPreview(false);
+    if (!current || viewingHtml()) return;
     var seq = ++previewSeq;
     request('/api/render', { root: root, path: current.path, content: cm.getValue() }).then(function (data) {
       if (seq !== previewSeq) return;
@@ -2090,7 +1987,7 @@
 
   // 让预览跟随编辑区：找到编辑区顶部所在的内容块，按比例滚到预览里对应的位置
   function syncScroll() {
-    if (!current || editingHtml()) return; // 网页和源码对不上行号，不跟着滚
+    if (!current || viewingHtml()) return; // 网页和源码对不上行号，不跟着滚
     if (document.body.classList.contains('mode-preview')) return; // 编辑区隐藏时滚动信息全是 0，会误判成滚到了底
     
     // 防止双向同步导致的死循环
@@ -2129,7 +2026,7 @@
 
   // 让编辑区跟随预览区：找到预览区顶部所在的内容块，反向推算编辑区的滚动位置
   function syncEditorScroll() {
-    if (!current || editingHtml()) return;
+    if (!current || viewingHtml()) return;
     if (document.body.classList.contains('mode-preview')) return;
 
     // 防止双向同步导致的死循环
@@ -2531,9 +2428,9 @@
     if (!event.ctrlKey && !event.metaKey || event.altKey || event.shiftKey || !current) return;
     if (document.body.classList.contains('mode-preview')) return; // 预览时留给浏览器自带的查找，不跳视图
     var key = event.key.toLowerCase();
-    if (key === 'f' || (key === 'h' && event.ctrlKey)) {
+    if (key === 'f' || (key === 'r' && event.ctrlKey)) { // Ctrl+H 留给高亮
       event.preventDefault();
-      openFind(key === 'h');
+      openFind(key === 'r');
     }
   });
 
@@ -2751,7 +2648,7 @@
 
   var checkingChange = false;
   function checkOutsideChange() {
-    if (!current || isDirty() || saving || checkingChange) return;
+    if (!current || viewingHtml() || isDirty() || saving || checkingChange) return; // HTML 只在刷新时更新
     var path = current.path;
     checkingChange = true;
     request('/api/mtime?root=' + encodeURIComponent(root) + '&path=' + encodeURIComponent(path)).then(function (data) {

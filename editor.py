@@ -27,8 +27,8 @@ from pygments.formatters import HtmlFormatter
 from doc_render import render_body
 from emoji_names import EMOJI
 import template_loader
-from paths import (EDITABLE_SUFFIXES, HTML_SUFFIXES, MARKDOWN_SUFFIXES, ApiError, content_path, editable_path,
-                   markdown_path, read_text, workspace)
+from paths import (HTML_SUFFIXES, LISTED_SUFFIXES, MARKDOWN_SUFFIXES, ApiError, content_path, listed_path,
+                   markdown_path, read_markdown, workspace)
 
 try:
     from send2trash import TrashPermissionError, send2trash
@@ -62,18 +62,24 @@ CDN_KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.11/"
 PAGE_SECURITY_POLICY = (
     "default-src 'none'; "
     f"script-src 'self' {CDN_CODEMIRROR} {CDN_KATEX}; "
-    # 预览 HTML 文件时网页会继承这些规则：Quarto 这类单文件网页把样式表和字体嵌成 data:，别的网页从 https 网站引用
-    "style-src 'self' 'unsafe-inline' data: https:; "
-    "font-src 'self' data: https:; "
+    f"style-src 'self' 'unsafe-inline' {CDN_CODEMIRROR} {CDN_KATEX}; "
+    f"font-src {CDN_KATEX} data:; "
+    # frame-src 'self'：查看 HTML 文件的 iframe 打开的是 /raw/ 下的网页，它有自己的规则（RAW_PAGE_SECURITY_POLICY）
     "img-src * data: blob:; media-src * blob:; connect-src 'self'; frame-src 'self' https:; "
-    "base-uri 'self'; form-action 'none'; object-src 'none'"
+    "base-uri 'none'; form-action 'none'; object-src 'none'"
 )
 FILE_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox"  # 直接打开 SVG 时，里面的脚本不能运行
-# 预览 HTML 文件时在里面点进去的网页：能显示图片、样式、字体和视频，但脚本不能运行
-RAW_SECURITY_POLICY = ("default-src 'none'; img-src * data:; media-src *; style-src * 'unsafe-inline'; "
-                       "font-src * data:; sandbox")
+# 预览 HTML 文件旁边的图片、样式、字体、脚本：直接打开时（比如 SVG）里面的脚本不能运行
+RAW_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+# 预览的 HTML 文件本身：网页里的脚本照常运行（MathJax、折叠、脚注弹框、自己写的脚本），
+# 但 sandbox 不给 allow-same-origin，网页被当成一个陌生的网站，碰不到编辑器的页面和接口，也就读写不了文件；
+# frame-ancestors 让它只能显示在编辑器里，别的网站没法把它嵌进去。这里要写出编辑器的地址：
+# 网页被 sandbox 当成陌生网站后，Chrome 不再认 'self'，连编辑器自己也嵌不进去
+RAW_PAGE_SECURITY_POLICY = ("default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; "
+                            "frame-ancestors {editor}; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
 RAW_TYPES = {".css": "text/css", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
-             ".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm", ".html": "text/html", ".htm": "text/html"}
+             ".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm", ".html": "text/html", ".htm": "text/html",
+             ".js": "text/javascript", ".mjs": "text/javascript"}
 
 recent_lock = threading.Lock()
 
@@ -102,7 +108,7 @@ def scan_folder(folder, base, budget):
             sub = scan_folder(entry.path, base, budget)
             # if sub or is_empty_dir(entry.path):
             children.append({"name": entry.name, "path": rel, "children": sub})
-        elif entry.name.lower().endswith(EDITABLE_SUFFIXES):
+        elif entry.name.lower().endswith(LISTED_SUFFIXES):
             children.append({"name": entry.name, "path": rel})
     return children
 
@@ -257,13 +263,13 @@ def mtime_of(path):
 
 
 def api_read(root, rel):
-    path, content = read_text(root, rel)
+    path, content = read_markdown(root, rel)
     return {"path": rel, "content": content, "mtime": mtime_of(path)}
 
 
 def api_mtime(root, rel):
     """只返回修改时间。编辑器每隔几秒问一次，看文件有没有被别的程序改过，不必每次读整个文件。"""
-    path = editable_path(root, rel)
+    path = listed_path(root, rel)
     if not path.is_file():
         raise ApiError(404, "File not found")
     return {"mtime": mtime_of(path)}
@@ -276,7 +282,7 @@ def write_file(path, content):
 
 
 def api_save(data):
-    path = editable_path(data.get("root"), data.get("path"))
+    path = markdown_path(data.get("root"), data.get("path"))
     content = data.get("content")
     if not isinstance(content, str):
         raise ApiError(400, "Missing content")
@@ -334,7 +340,7 @@ def api_move(data):
     source = content_path(root, data.get("from"))
     target_rel = (data.get("to") or "").strip().strip("/")
     if source.is_file():
-        editable_path(root, data.get("from"))  # 只允许动 Markdown 和 HTML 文件
+        listed_path(root, data.get("from"))  # 只允许动 Markdown 和 HTML 文件
         kind = HTML_SUFFIXES if source.suffix.lower() in HTML_SUFFIXES else MARKDOWN_SUFFIXES
         if not target_rel.lower().endswith(kind):  # 重命名时没写后缀就保留原来的，也不能把 HTML 改成 Markdown
             target_rel += source.suffix if kind is HTML_SUFFIXES else ".md"
@@ -393,7 +399,7 @@ def referenced_elsewhere(root, moved_to, image):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
         for name in files:
             other = Path(folder) / name
-            if not name.lower().endswith(EDITABLE_SUFFIXES) or other == moved_to:
+            if not name.lower().endswith(LISTED_SUFFIXES) or other == moved_to:
                 continue
             for _, relative in image_references(other):
                 if os.path.normcase((other.parent / relative).resolve()) == os.path.normcase(image.resolve()):
@@ -461,7 +467,7 @@ def api_delete(data):
     root = data.get("root")
     path = content_path(root, data.get("path"))  # 路径至少有一层，所以不可能删到打开的文件夹本身
     if path.is_file():
-        editable_path(root, data.get("path"))  # 文件只允许删 Markdown 和 HTML
+        listed_path(root, data.get("path"))  # 文件只允许删 Markdown 和 HTML
     elif not path.is_dir():
         raise ApiError(404, "File not found")
     if send2trash is None:
@@ -757,14 +763,25 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "Invalid folder")
         path = content_path(root, unquote(parts[3]))
         content_type = RAW_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or ""
-        shown = content_type.startswith(("image/", "video/", "audio/", "font/")) or content_type in ("text/css", "text/html")
-        if not shown:  # 脚本和其他文件不给：预览里本来就不运行脚本
+        shown = (content_type.startswith(("image/", "video/", "audio/", "font/"))
+                 or content_type in ("text/css", "text/html", "text/javascript"))
+        if not shown:  # 别的文件（数据、文档）不给
             raise ApiError(403, "This kind of file is not shown in the preview")
         if not path.is_file():
             raise ApiError(404, "File not found")
-        self.send_file(path, content_type, RAW_SECURITY_POLICY)
+        if content_type == "text/html":
+            port = self.server.server_address[1]
+            editor_origins = f"http://localhost:{port} http://127.0.0.1:{port}"
+            self.send_file(path, content_type, RAW_PAGE_SECURITY_POLICY.format(editor=editor_origins))
+            return
+        headers = {}
+        # 网页被当成陌生网站，它加载字体和 type="module" 的脚本要服务端点头。只对这两种加载点头：
+        # 别的网站用 fetch() 读文件时 Sec-Fetch-Dest 是 empty，读不到内容
+        if self.headers.get("Sec-Fetch-Dest") in ("font", "script"):
+            headers["Access-Control-Allow-Origin"] = "*"
+        self.send_file(path, content_type, RAW_SECURITY_POLICY, headers)
 
-    def send_file(self, path, content_type, security_policy=FILE_SECURITY_POLICY):
+    def send_file(self, path, content_type, security_policy=FILE_SECURITY_POLICY, headers=None):
         """按浏览器要的范围发送文件：视频拖动进度条时只要中间一段，也不用把整个大文件读进内存。"""
         size = path.stat().st_size
         start, end = 0, size - 1
@@ -787,6 +804,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", security_policy)
         self.send_header("Accept-Ranges", "bytes")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Content-Length", str(end - start + 1))

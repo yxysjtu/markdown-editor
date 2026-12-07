@@ -15,9 +15,6 @@
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/xml/xml.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/markdown/markdown.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/javascript/javascript.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/css/css.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/htmlmixed/htmlmixed.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/yaml/yaml.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/yaml-frontmatter/yaml-frontmatter.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/addon/mode/overlay.js"></script>
@@ -61,7 +58,7 @@
   <button type="button" id="open-preferences" title="Settings" aria-label="Settings">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0-1.2-2.9h-.2a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
   </button>
-  <button type="button" id="open-find" title="Find and Replace (Ctrl+H)" aria-label="Find and Replace" aria-controls="find-panel" aria-expanded="false" disabled hidden>
+  <button type="button" id="open-find" title="Find and Replace (Ctrl+R)" aria-label="Find and Replace" aria-controls="find-panel" aria-expanded="false" disabled hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>
   </button>
   <span id="file-path" class="file-path"></span>
@@ -215,7 +212,7 @@
         <div id="preview-body" class="prose"></div>
       </article>
       <!-- 打开 HTML 文件时在这里显示网页；不加 allow-scripts，网页里的脚本不会运行 -->
-      <iframe id="preview-frame" class="preview-frame" sandbox="allow-same-origin" title="Page preview" hidden></iframe>
+      <iframe id="preview-frame" class="preview-frame" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" title="Page preview" hidden></iframe>
     </div>
     <div id="toc" class="toc" hidden>
       <button type="button" id="toc-rail" class="toc-rail" aria-label="Table of contents" aria-controls="toc-panel"></button>

@@ -3,7 +3,7 @@ from pathlib import Path
 
 MARKDOWN_SUFFIXES = (".md", ".markdown")
 HTML_SUFFIXES = (".html", ".htm")
-EDITABLE_SUFFIXES = MARKDOWN_SUFFIXES + HTML_SUFFIXES
+LISTED_SUFFIXES = MARKDOWN_SUFFIXES + HTML_SUFFIXES
 
 
 class ApiError(Exception):
@@ -45,21 +45,17 @@ def markdown_path(root, rel):
     return path
 
 
-def editable_path(root, rel):
-    """编辑器能打开、保存、移动、删除的文件：Markdown 和 HTML。"""
+def listed_path(root, rel):
+    """文件树里列出的文件：Markdown 能编辑，HTML 只能看。两种都能重命名、移动、删除。"""
     path = content_path(root, rel)
-    if path.suffix.lower() not in EDITABLE_SUFFIXES:
-        raise ApiError(400, "Only Markdown and HTML files can be edited")
+    if path.suffix.lower() not in LISTED_SUFFIXES:
+        raise ApiError(400, "Only Markdown and HTML files can be changed here")
     return path
 
 
 def read_markdown(root, rel):
     """返回 (文件路径, 内容)。换行符统一成 \\n。"""
-    return read_text(root, rel, markdown_path)
-
-
-def read_text(root, rel, check=editable_path):
-    path = check(root, rel)
+    path = markdown_path(root, rel)
     if not path.is_file():
         raise ApiError(404, "File not found")
     try:
