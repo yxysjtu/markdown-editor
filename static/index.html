@@ -15,6 +15,9 @@
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/xml/xml.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/markdown/markdown.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/javascript/javascript.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/css/css.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/htmlmixed/htmlmixed.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/yaml/yaml.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/yaml-frontmatter/yaml-frontmatter.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/addon/mode/overlay.js"></script>
@@ -211,6 +214,8 @@
         </header>
         <div id="preview-body" class="prose"></div>
       </article>
+      <!-- 打开 HTML 文件时在这里显示网页；不加 allow-scripts，网页里的脚本不会运行 -->
+      <iframe id="preview-frame" class="preview-frame" sandbox="allow-same-origin" title="Page preview" hidden></iframe>
     </div>
     <div id="toc" class="toc" hidden>
       <button type="button" id="toc-rail" class="toc-rail" aria-label="Table of contents" aria-controls="toc-panel"></button>

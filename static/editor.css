@@ -51,6 +51,10 @@ body.tree-collapsed .tree-rail { display: flex; align-items: flex-start; }
 .preview-pane .doc { max-width: 760px; margin: 0 auto; }
 body.mode-edit .preview-wrap, body.mode-preview .editor-pane { display: none; }
 body.mode-preview .preview-wrap { border-left: 0; }
+/* 打开 HTML 文件时，网页铺满预览区，自己滚动 */
+body.html-file .preview-pane { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+body.html-file #toc { display: none; }
+.preview-frame { flex: 1; display: block; width: 100%; min-height: 0; border: 0; background: #fff; }
 
 /* 预览目录：平时只显示右侧的缩略条，鼠标悬浮或键盘聚焦时向左展开，固定后保持展开 */
 .toc { position: absolute; top: 12px; right: 20px; bottom: 12px; z-index: 3; width: 28px; pointer-events: none; }

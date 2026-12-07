@@ -8,6 +8,9 @@
   var status = document.getElementById('save-status');
   var previewPane = document.getElementById('preview-pane');
   var previewBody = document.getElementById('preview-body');
+  var previewFrame = document.getElementById('preview-frame');
+  function isHtml(path) { return /\.html?$/i.test(path || ''); }
+  function editingHtml() { return !!current && isHtml(current.path); }
   var previewError = document.getElementById('preview-error');
 
   var cm = null;
@@ -479,7 +482,8 @@
     readOnly: true,
     extraKeys: {
       Enter: function (editor) {
-        if (!handleTableEnter(editor)) editor.execCommand('newlineAndIndentContinueMarkdownList');
+        if (editingHtml()) editor.execCommand('newlineAndIndent');
+        else if (!handleTableEnter(editor)) editor.execCommand('newlineAndIndentContinueMarkdownList');
       },
       Tab: function (editor) { indentLines(editor, 1); },
       'Shift-Tab': function (editor) { indentLines(editor, -1); },
@@ -487,6 +491,7 @@
       'Cmd-S': function () { saveNow(); },
       'Ctrl-B': function (editor) { toggleBold(editor); },
       'Ctrl-Space': function (editor) { // 手动打开提示：frontmatter 里是可以写的项，其他地方是表情
+        if (editingHtml()) return;
         if (inFrontmatter(editor, editor.getCursor().line)) showFrontmatterHint(editor);
         else if (emojiHint(editor)) editor.showHint({ hint: emojiHint, completeSingle: false });
       },
@@ -506,6 +511,7 @@
   var wordCountTimer = null;
 
   function countText(text) {
+    if (editingHtml()) text = text.replace(/<(head|style|script)\b[\s\S]*?<\/\1\s*>/gi, ' ');
     text = text
       .replace(/^﻿?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '')
       .replace(/<!--[\s\S]*?-->/g, '')
@@ -549,7 +555,7 @@
   }
 
   function toggleBold(editor) {
-    if (editor.getOption('readOnly')) return;
+    if (editor.getOption('readOnly') || editingHtml()) return; // ** 只在 Markdown 里是粗体
     var ranges = editor.listSelections();
     if (ranges.length > 1) { // 多处选中时每处各自加粗或去掉
       editor.replaceSelections(editor.getSelections().map(function (text) { return wrapBold(text).text; }), 'around');
@@ -617,7 +623,7 @@
   }
 
   cm.on('inputRead', function (editor, change) {
-    if (editor.state.completionActive || !emojiList || !editor.showHint) return;
+    if (editor.state.completionActive || !emojiList || !editor.showHint || editingHtml()) return;
     if (!/^[a-z0-9_+-]$/i.test(change.text.join('\n'))) return;
     if (inFrontmatter(editor, editor.getCursor().line)) return; // 开头的信息里弹的是 frontmatter 的选项
     if (/\bcomment\b/.test(editor.getTokenAt(editor.getCursor()).type || '')) return; // 代码里不弹
@@ -749,7 +755,7 @@
   }
 
   cm.on('inputRead', function (editor, change) {
-    if (!inFrontmatter(editor, editor.getCursor().line)) return;
+    if (editingHtml() || !inFrontmatter(editor, editor.getCursor().line)) return;
     if (!/^[\w\-:, \[]$/.test(change.text.join('\n'))) return;
     // 打空格或逗号时，原来的列表会先关掉，所以等它关完再看要不要弹新的
     setTimeout(function () { if (!editor.state.completionActive) showFrontmatterHint(editor); }, 0);
@@ -1236,6 +1242,7 @@
     clearTimeout(previewTimer);
     cm.swapDoc(CodeMirror.Doc('', 'markdown-editor'));
     cm.setOption('readOnly', true);
+    showHtmlPreview(false);
     updateDeleteButton();
     exportToggle.disabled = true;
     closeExportMenu();
@@ -1548,49 +1555,94 @@
     }
   });
 
-  // ---------- 粘贴图片 ----------
-  function readBase64(file) {
+  // ---------- 粘贴图片和视频 ----------
+  // 在资源管理器里复制视频文件，再到编辑区粘贴；和图片存在同一个文件夹
+  var VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
+
+  function readBase64(file, what) {
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
       reader.onload = function () { resolve(reader.result.split(',')[1]); };
-      reader.onerror = function () { reject(new Error('Could not read the image')); };
+      reader.onerror = function () { reject(new Error('Could not read the ' + what)); };
       reader.readAsDataURL(file);
     });
   }
 
-  function pasteImage(file) {
+  function pasteMedia(file) {
     var path = current.path;
     var doc = cm.getDoc();
+    var what = file.type.indexOf('video/') === 0 ? 'video' : 'image';
     doc.replaceSelection('');
-    var place = doc.setBookmark(doc.getCursor(), { insertLeft: true }); // 上传期间继续打字，图片也插在粘贴的位置
-    keepStatus('Saving image…');
-    return readBase64(file).then(function (data) {
+    var place = doc.setBookmark(doc.getCursor(), { insertLeft: true }); // 上传期间继续打字，也插在粘贴的位置
+    keepStatus('Saving ' + what + '…');
+    return readBase64(file, what).then(function (data) {
       return request('/api/image', { root: root, path: path, type: file.type, data: data });
     }).then(function (saved) {
       var position = place.find();
       place.clear();
-      if (!position) throw new Error('Image saved as ' + saved.path + ', but its position is gone');
-      doc.replaceRange('![](' + saved.link + ')', position);
-      if (current && current.path === path) showStatus('Image saved to ' + saved.path);
+      if (!position) throw new Error(what + ' saved as ' + saved.path + ', but its position is gone');
+      if (what === 'video') { // 视频单独占一段，前后留空行
+        var line = doc.getLine(position.line);
+        var before = position.ch > 0 ? '\n\n' : '';
+        var after = position.ch < line.length ? '\n\n' : '';
+        doc.replaceRange(before + '<video controls preload="metadata" src="' + saved.link + '"></video>' + after, position);
+      } else if (isHtml(path)) {
+        doc.replaceRange('<img src="' + saved.link + '" alt="">', position);
+      } else {
+        doc.replaceRange('![](' + saved.link + ')', position);
+      }
+      if (current && current.path === path) showStatus(what[0].toUpperCase() + what.slice(1) + ' saved to ' + saved.path);
     }).catch(function (err) {
       place.clear();
-      showStatus('Could not save the image: ' + err.message, true);
+      showStatus('Could not save the ' + what + ': ' + err.message, true);
     });
+  }
+
+  var MEDIA_BY_EXTENSION = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+    mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+  var MAX_PASTE_BYTES = { image: 50 * 1024 * 1024, video: 200 * 1024 * 1024 }; // 和服务端一样，超过的不用读进内存再被拒
+
+  function clipboardFiles(clipboard) { // 有的浏览器只在 items 里给文件
+    var files = Array.prototype.slice.call(clipboard.files || []);
+    if (!files.length) {
+      Array.prototype.forEach.call(clipboard.items || [], function (item) {
+        var file = item.kind === 'file' && item.getAsFile();
+        if (file) files.push(file);
+      });
+    }
+    return files;
+  }
+
+  function mediaType(file) { // 从文件管理器复制的文件，类型由系统按扩展名给，可能是空的或者是别的写法
+    var extension = (file.name.match(/\.([a-z0-9]+)$/i) || [])[1];
+    var byName = extension && MEDIA_BY_EXTENSION[extension.toLowerCase()];
+    if (file.type.indexOf('image/') === 0 && file.type !== 'image/svg+xml') return byName || file.type;
+    return byName || (VIDEO_TYPES.indexOf(file.type) !== -1 ? file.type : '');
   }
 
   cm.on('paste', function (editor, event) {
     var clipboard = event.clipboardData;
     if (!clipboard || !current) return;
-    // 同时有文字时按文字粘贴：从 Excel、Word 复制的内容也带一份图片
-    if (Array.prototype.indexOf.call(clipboard.types, 'text/plain') !== -1) return;
-    var images = Array.prototype.filter.call(clipboard.files, function (file) {
-      return file.type.indexOf('image/') === 0;
+    var files = clipboardFiles(clipboard);
+    if (!files.length) return;
+    var hasText = Array.prototype.indexOf.call(clipboard.types, 'text/plain') !== -1;
+    var media = [], refused = [];
+    files.forEach(function (file) {
+      var type = mediaType(file);
+      var what = type.indexOf('video/') === 0 ? 'video' : 'image';
+      // 同时有文字时按文字粘贴：从 Excel、Word 复制的内容也带一份图片；视频不会这样，照样粘贴
+      if (hasText && what !== 'video') return;
+      if (!type) refused.push(file.name + ' (only PNG, JPEG, GIF, WebP, MP4, WebM and MOV can be pasted)');
+      else if (file.size > MAX_PASTE_BYTES[what]) refused.push(file.name + ' (larger than ' + MAX_PASTE_BYTES[what] / 1024 / 1024 + ' MB)');
+      else media.push(type === file.type ? file : new File([file], file.name, { type: type }));
     });
-    if (!images.length) return;
+    if (!media.length && !refused.length) return;
     event.preventDefault();
-    images.reduce(function (done, file) {
-      return done.then(function () { return pasteImage(file); });
-    }, Promise.resolve());
+    media.reduce(function (done, file) {
+      return done.then(function () { return pasteMedia(file); });
+    }, Promise.resolve()).then(function () {
+      if (refused.length) showStatus('Could not paste ' + refused.join(', '), true);
+    });
   });
 
   // ---------- 打开和保存 ----------
@@ -1599,9 +1651,10 @@
     saved = data.content;
     document.body.classList.remove('no-file');
     cm.setOption('readOnly', false);
-    exportToggle.disabled = false;
+    exportToggle.disabled = isHtml(data.path); // 导出是把 Markdown 排版成网页或 PDF，HTML 本身就是网页
     openFindButton.disabled = false;
-    cm.swapDoc(CodeMirror.Doc(data.content, 'markdown-editor')); // 换一个文档，撤销不会跨文件
+    // 换一个文档，撤销不会跨文件
+    cm.swapDoc(CodeMirror.Doc(data.content, isHtml(data.path) ? 'htmlmixed' : 'markdown-editor'));
     filePath.textContent = data.path;
     document.title = data.path.split('/').pop() + ' · Markdown Editor';
     showStatus('Saved');
@@ -1715,8 +1768,164 @@
   }
 
   // ---------- 预览 ----------
+  // ---------- 预览 HTML 文件 ----------
+  // 网页放进一个不能运行脚本的 iframe；加上 <base>，网页里用相对路径写的图片和样式就从文件旁边读
+  function showHtmlPreview(on) {
+    document.body.classList.toggle('html-file', on);
+    previewFrame.hidden = !on;
+    document.getElementById('preview-doc').hidden = on;
+    if (!on) previewFrame.removeAttribute('srcdoc');
+  }
+
+  function folderToken() { // 和服务端 /raw/ 的写法对应：打开的文件夹路径的 URL 安全 base64
+    var bytes = new TextEncoder().encode(root);
+    var text = '';
+    bytes.forEach(function (b) { text += String.fromCharCode(b); });
+    return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function withBase(html, path) {
+    var folder = path.split('/').slice(0, -1).map(encodeURIComponent).join('/');
+    var base = '<base href="/raw/' + folderToken() + '/' + (folder ? folder + '/' : '') + '">';
+    if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, function (tag) { return tag + base; });
+    if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, function (tag) { return tag + base; });
+    var doctype = /^\s*<!doctype[^>]*>/i.exec(html); // <base> 放在 doctype 前面，网页会变成怪异模式
+    return doctype ? doctype[0] + base + html.slice(doctype[0].length) : base + html;
+  }
+
+  function renderHtmlFile() {
+    previewSeq++; // 丢弃还没回来的 Markdown 预览
+    previewError.hidden = true;
+    previewBody.textContent = '';
+    buildToc(); // 没有标题，目录会收起来
+    var win = previewFrame.contentWindow;
+    var keep = !previewFrame.hidden && previewFrame.dataset.path === current.path && win ? { x: win.scrollX, y: win.scrollY } : null;
+    showHtmlPreview(true);
+    previewFrame.dataset.path = current.path;
+    previewFrame.onload = function () {
+      var page = previewFrame.contentWindow;
+      renderFrameMath(page.document);
+      if (keep) page.scrollTo(keep.x, keep.y); // 打字时预览会重新加载，停在原来的位置
+      page.document.addEventListener('click', frameLinkClick);
+      page.document.addEventListener('mouseover', frameFootnoteHover);
+      page.addEventListener('scroll', function () { // 弹框固定在窗口里，滚动后就不在编号旁边了
+        var popup = page.document.getElementById('md-editor-footnote');
+        if (popup) popup.remove();
+      });
+    };
+    previewFrame.srcdoc = withBase(cm.getValue(), current.path);
+  }
+
+  // Quarto 用 tippy 脚本在鼠标停在脚注编号上时弹出脚注，预览里脚本不运行，由编辑器来弹
+  function frameFootnoteHover(event) {
+    var doc = event.currentTarget;
+    var popup = doc.getElementById('md-editor-footnote');
+    if (popup && popup.contains(event.target)) return; // 鼠标移进弹框，弹框不消失，里面的链接才点得到
+    var ref = event.target.closest && event.target.closest('a.footnote-ref, a[role="doc-noteref"]');
+    var href = ref && ref.getAttribute('href') || '';
+    var note = href.charAt(0) === '#' && doc.getElementById(decodeURIComponent(href.slice(1)));
+    if (!note) {
+      if (popup) popup.remove();
+      return;
+    }
+    if (popup && popup.dataset.ref === href) return;
+    if (!popup) {
+      popup = doc.createElement('div');
+      popup.id = 'md-editor-footnote';
+      popup.style.cssText = 'position:fixed;z-index:2147483647;max-width:min(420px,90vw);padding:8px 12px;' +
+        'background:#fff;color:#212529;border:1px solid #ccc;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);' +
+        'font-size:.9em;line-height:1.5;text-align:left';
+      doc.body.appendChild(popup);
+    }
+    popup.dataset.ref = href;
+    popup.innerHTML = note.innerHTML;
+    Array.prototype.forEach.call(popup.querySelectorAll('.footnote-back, [role="doc-backlink"]'), function (back) { back.remove(); });
+    Array.prototype.forEach.call(popup.querySelectorAll('[id]'), function (el) { el.removeAttribute('id'); }); // 不和原来的脚注重复 id
+    var win = doc.defaultView;
+    var box = ref.getBoundingClientRect();
+    var left = Math.max(8, Math.min(box.left, win.innerWidth - popup.offsetWidth - 8));
+    var top = box.bottom; // 紧贴编号：中间留空，鼠标移向弹框时会经过空白，弹框就消失了
+    if (top + popup.offsetHeight > win.innerHeight && box.top - popup.offsetHeight > 0) top = box.top - popup.offsetHeight; // 下面放不下就放上面
+    popup.style.left = left + 'px';
+    popup.style.top = top + 'px';
+  }
+
+  // Quarto、Pandoc 导出的网页靠 MathJax 脚本显示公式，预览里脚本不运行，所以用编辑器自己的 KaTeX 来排
+  function renderFrameMath(doc) {
+    if (!window.renderMathInElement || !doc.body) return;
+    renderMathInElement(doc.body, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '\\(', right: '\\)', display: false },
+        { left: '\\[', right: '\\]', display: true }
+      ],
+      throwOnError: false
+    });
+    if (!doc.body.querySelector('.katex')) return;
+    var css = doc.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = KATEX_CSS;
+    (doc.head || doc.body).appendChild(css);
+  }
+
+  // Quarto 的折叠框和分页标签靠 Bootstrap 脚本切换，预览里脚本不运行，由编辑器来切换
+  function frameToggle(toggle) {
+    var doc = toggle.ownerDocument;
+    var selector = toggle.getAttribute('data-bs-target') || toggle.getAttribute('href') || '';
+    var targets = [];
+    try { targets = selector ? Array.prototype.slice.call(doc.querySelectorAll(selector)) : []; } catch (err) { return; }
+    var kind = toggle.getAttribute('data-bs-toggle');
+    if (kind === 'collapse') {
+      var open = !targets.some(function (el) { return el.classList.contains('show'); });
+      targets.forEach(function (el) { el.classList.toggle('show', open); });
+      toggle.classList.toggle('collapsed', !open);
+      toggle.setAttribute('aria-expanded', String(open));
+      return;
+    }
+    var nav = toggle.closest('.nav, [role="tablist"]'); // tab、pill：同一组里只显示一页
+    if (nav) {
+      Array.prototype.forEach.call(nav.querySelectorAll('[data-bs-toggle="' + kind + '"]'), function (other) {
+        other.classList.remove('active');
+        other.setAttribute('aria-selected', 'false');
+      });
+    }
+    toggle.classList.add('active');
+    toggle.setAttribute('aria-selected', 'true');
+    targets.forEach(function (pane) {
+      if (pane.parentElement) {
+        Array.prototype.forEach.call(pane.parentElement.children, function (sibling) { sibling.classList.remove('active', 'show'); });
+      }
+      pane.classList.add('active', 'show');
+    });
+  }
+
+  function frameLinkClick(event) { // 和 Markdown 预览里的链接一样：不让 iframe 跳走
+    var toggle = event.target.closest && event.target.closest('[data-bs-toggle="collapse"], [data-bs-toggle="tab"], [data-bs-toggle="pill"]');
+    if (toggle) {
+      event.preventDefault();
+      frameToggle(toggle);
+      return;
+    }
+    var link = event.target.closest && event.target.closest('a');
+    if (!link) return;
+    event.preventDefault();
+    var href = link.getAttribute('href') || '';
+    var page = previewFrame.contentWindow;
+    if (href.charAt(0) === '#') {
+      var target = page.document.getElementById(decodeURIComponent(href.slice(1)));
+      if (target) target.scrollIntoView();
+    } else if (/^https?:/i.test(href)) {
+      window.open(href, '_blank', 'noopener');
+    } else if (/\.(md|markdown|html?)(#.*)?$/i.test(href)) {
+      var path = resolveLink(href);
+      if (path) openFile(path);
+    }
+  }
+
   function renderPreview() {
     if (!current) return;
+    if (editingHtml()) { renderHtmlFile(); return; }
+    showHtmlPreview(false);
     var seq = ++previewSeq;
     request('/api/render', { root: root, path: current.path, content: cm.getValue() }).then(function (data) {
       if (seq !== previewSeq) return;
@@ -1881,7 +2090,7 @@
 
   // 让预览跟随编辑区：找到编辑区顶部所在的内容块，按比例滚到预览里对应的位置
   function syncScroll() {
-    if (!current) return;
+    if (!current || editingHtml()) return; // 网页和源码对不上行号，不跟着滚
     if (document.body.classList.contains('mode-preview')) return; // 编辑区隐藏时滚动信息全是 0，会误判成滚到了底
     
     // 防止双向同步导致的死循环
@@ -1920,7 +2129,7 @@
 
   // 让编辑区跟随预览区：找到预览区顶部所在的内容块，反向推算编辑区的滚动位置
   function syncEditorScroll() {
-    if (!current) return;
+    if (!current || editingHtml()) return;
     if (document.body.classList.contains('mode-preview')) return;
 
     // 防止双向同步导致的死循环
@@ -2010,7 +2219,7 @@
       }
     } else if (/^https?:/i.test(href)) {
       window.open(href, '_blank', 'noopener');
-    } else if (/\.(md|markdown)(#.*)?$/i.test(href)) {
+    } else if (/\.(md|markdown|html?)(#.*)?$/i.test(href)) {
       var path = resolveLink(href);
       if (path) openFile(path); // 点笔记之间的链接，直接打开那个文件
     }
@@ -2533,11 +2742,22 @@
   // 切回这个窗口时，看看文件有没有被别的程序（比如 git 或 VS Code）改过
   window.addEventListener('focus', function () {
     if (!renaming) loadTree().catch(function () {}); // 重建文件树会打断正在进行的重命名
-    if (!current || isDirty() || saving) return;
-    request(fileUrl(current.path)).then(function (data) {
-      if (data.mtime !== current.mtime && !isDirty()) reloadFromDisk();
-    }).catch(function () {});
+    checkOutsideChange();
   });
+  // 窗口一直开着时也要发现，比如 Quarto 在后台重新生成了网页，或者焦点在网页预览里，切窗口不会触发 focus
+  setInterval(function () {
+    if (!document.hidden) checkOutsideChange();
+  }, 2000);
+
+  var checkingChange = false;
+  function checkOutsideChange() {
+    if (!current || isDirty() || saving || checkingChange) return;
+    var path = current.path;
+    checkingChange = true;
+    request('/api/mtime?root=' + encodeURIComponent(root) + '&path=' + encodeURIComponent(path)).then(function (data) {
+      if (current && current.path === path && data.mtime !== current.mtime && !isDirty() && !saving) return reloadFromDisk();
+    }).catch(function () {}).then(function () { checkingChange = false; });
+  }
 
   window.addEventListener('beforeunload', function (event) {
     if (isDirty()) {

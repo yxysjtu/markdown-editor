@@ -27,7 +27,8 @@ from pygments.formatters import HtmlFormatter
 from doc_render import render_body
 from emoji_names import EMOJI
 import template_loader
-from paths import MARKDOWN_SUFFIXES, ApiError, content_path, markdown_path, read_markdown, workspace
+from paths import (EDITABLE_SUFFIXES, HTML_SUFFIXES, MARKDOWN_SUFFIXES, ApiError, content_path, editable_path,
+                   markdown_path, read_text, workspace)
 
 try:
     from send2trash import TrashPermissionError, send2trash
@@ -47,11 +48,13 @@ STATIC_FILES = {
     "/document.css": ("document.css", "text/css; charset=utf-8"),
 }
 FRONTMATTER_SCAN_LIMIT = 5000  # 收集标签时最多看这么多个 Markdown 文件
-SKIP_DIRS = {"node_modules", "__pycache__", "venv"}  # 依赖和缓存，里面的 Markdown 不是你写的
+SKIP_DIRS = {"node_modules", "__pycache__", "venv", "_site"}  # 依赖、缓存和博客生成的网页，里面的文件不是你写的
 MAX_TREE_ENTRIES = 50000  # 不小心打开整个硬盘时，不至于一直卡住
 MAX_RECENT = 8
 IMAGE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
+VIDEO_TYPES = {"video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov"}
+MAX_VIDEO_BYTES = 200 * 1024 * 1024  # 够放手机录的一两分钟视频；再大的建议先压缩，博客上也加载不动
 CODE_CSS = HtmlFormatter(style="default").get_style_defs("pre")
 CDN_CODEMIRROR = "https://cdn.jsdelivr.net/npm/codemirror@5.65.16/"
 CDN_KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.11/"
@@ -59,12 +62,18 @@ CDN_KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.11/"
 PAGE_SECURITY_POLICY = (
     "default-src 'none'; "
     f"script-src 'self' {CDN_CODEMIRROR} {CDN_KATEX}; "
-    f"style-src 'self' 'unsafe-inline' {CDN_CODEMIRROR} {CDN_KATEX}; "
-    f"font-src {CDN_KATEX} data:; "
-    "img-src * data: blob:; connect-src 'self'; frame-src https:; "
-    "base-uri 'none'; form-action 'none'; object-src 'none'"
+    # 预览 HTML 文件时网页会继承这些规则：Quarto 这类单文件网页把样式表和字体嵌成 data:，别的网页从 https 网站引用
+    "style-src 'self' 'unsafe-inline' data: https:; "
+    "font-src 'self' data: https:; "
+    "img-src * data: blob:; media-src * blob:; connect-src 'self'; frame-src 'self' https:; "
+    "base-uri 'self'; form-action 'none'; object-src 'none'"
 )
 FILE_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox"  # 直接打开 SVG 时，里面的脚本不能运行
+# 预览 HTML 文件时在里面点进去的网页：能显示图片、样式、字体和视频，但脚本不能运行
+RAW_SECURITY_POLICY = ("default-src 'none'; img-src * data:; media-src *; style-src * 'unsafe-inline'; "
+                       "font-src * data:; sandbox")
+RAW_TYPES = {".css": "text/css", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
+             ".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm", ".html": "text/html", ".htm": "text/html"}
 
 recent_lock = threading.Lock()
 
@@ -75,7 +84,7 @@ def natural_key(name):
 
 
 def scan_folder(folder, base, budget):
-    """文件夹里的 Markdown 文件。不显示没有 Markdown 的文件夹，但保留空文件夹，方便在里面新建文件。"""
+    """文件夹里的 Markdown 和 HTML 文件。不显示没有 Markdown 的文件夹，但保留空文件夹，方便在里面新建文件。"""
     children = []
     try:
         entries = sorted(os.scandir(folder), key=lambda e: (not e.is_dir(), natural_key(e.name)))
@@ -93,7 +102,7 @@ def scan_folder(folder, base, budget):
             sub = scan_folder(entry.path, base, budget)
             # if sub or is_empty_dir(entry.path):
             children.append({"name": entry.name, "path": rel, "children": sub})
-        elif entry.name.lower().endswith(MARKDOWN_SUFFIXES):
+        elif entry.name.lower().endswith(EDITABLE_SUFFIXES):
             children.append({"name": entry.name, "path": rel})
     return children
 
@@ -248,8 +257,16 @@ def mtime_of(path):
 
 
 def api_read(root, rel):
-    path, content = read_markdown(root, rel)
+    path, content = read_text(root, rel)
     return {"path": rel, "content": content, "mtime": mtime_of(path)}
+
+
+def api_mtime(root, rel):
+    """只返回修改时间。编辑器每隔几秒问一次，看文件有没有被别的程序改过，不必每次读整个文件。"""
+    path = editable_path(root, rel)
+    if not path.is_file():
+        raise ApiError(404, "File not found")
+    return {"mtime": mtime_of(path)}
 
 
 def write_file(path, content):
@@ -259,7 +276,7 @@ def write_file(path, content):
 
 
 def api_save(data):
-    path = markdown_path(data.get("root"), data.get("path"))
+    path = editable_path(data.get("root"), data.get("path"))
     content = data.get("content")
     if not isinstance(content, str):
         raise ApiError(400, "Missing content")
@@ -317,9 +334,10 @@ def api_move(data):
     source = content_path(root, data.get("from"))
     target_rel = (data.get("to") or "").strip().strip("/")
     if source.is_file():
-        markdown_path(root, data.get("from"))  # 只允许动 Markdown 文件
-        if not target_rel.lower().endswith(MARKDOWN_SUFFIXES):
-            target_rel += ".md"
+        editable_path(root, data.get("from"))  # 只允许动 Markdown 和 HTML 文件
+        kind = HTML_SUFFIXES if source.suffix.lower() in HTML_SUFFIXES else MARKDOWN_SUFFIXES
+        if not target_rel.lower().endswith(kind):  # 重命名时没写后缀就保留原来的，也不能把 HTML 改成 Markdown
+            target_rel += source.suffix if kind is HTML_SUFFIXES else ".md"
     elif not source.is_dir():
         raise ApiError(404, "File not found")
     target = content_path(root, target_rel)
@@ -375,7 +393,7 @@ def referenced_elsewhere(root, moved_to, image):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
         for name in files:
             other = Path(folder) / name
-            if not name.lower().endswith(MARKDOWN_SUFFIXES) or other == moved_to:
+            if not name.lower().endswith(EDITABLE_SUFFIXES) or other == moved_to:
                 continue
             for _, relative in image_references(other):
                 if os.path.normcase((other.parent / relative).resolve()) == os.path.normcase(image.resolve()):
@@ -443,7 +461,7 @@ def api_delete(data):
     root = data.get("root")
     path = content_path(root, data.get("path"))  # 路径至少有一层，所以不可能删到打开的文件夹本身
     if path.is_file():
-        markdown_path(root, data.get("path"))  # 文件只允许删 Markdown
+        editable_path(root, data.get("path"))  # 文件只允许删 Markdown 和 HTML
     elif not path.is_dir():
         raise ApiError(404, "File not found")
     if send2trash is None:
@@ -552,20 +570,24 @@ def api_folder_info(root, rel):
 
 
 def api_save_image(data):
-    """保存粘贴的图片，返回可以直接写进 Markdown 的相对路径。"""
+    """保存粘贴的图片或视频，返回可以直接写进 Markdown 的相对路径。视频和图片放在同一个文件夹。"""
     root = data.get("root")
     document = data.get("path")
     markdown_path(root, document)
-    extension = IMAGE_TYPES.get(data.get("type"))
-    if extension is None:
-        raise ApiError(415, "Only PNG, JPEG, GIF and WebP images can be pasted")
+    kind = data.get("type")
+    if kind in IMAGE_TYPES:
+        extension, limit, prefix = IMAGE_TYPES[kind], MAX_IMAGE_BYTES, "image"
+    elif kind in VIDEO_TYPES:
+        extension, limit, prefix = VIDEO_TYPES[kind], MAX_VIDEO_BYTES, "video"
+    else:
+        raise ApiError(415, "Only PNG, JPEG, GIF and WebP images or MP4, WebM and MOV videos can be pasted")
     try:
         image = base64.b64decode(data.get("data") or "", validate=True)
     except ValueError:
-        raise ApiError(400, "Invalid image data")
-    if not image or len(image) > MAX_IMAGE_BYTES:
-        raise ApiError(413, "The image is empty or larger than 50 MB")
-    
+        raise ApiError(400, f"Invalid {prefix} data")
+    if not image or len(image) > limit:
+        raise ApiError(413, f"The {prefix} is empty or larger than {limit // 1024 // 1024} MB")
+
     # ======== 修改开始 ========
     prefs = api_read_preferences()
     folder = prefs["image_folder"]
@@ -582,7 +604,7 @@ def api_save_image(data):
     # 后续操作全部使用 effective_folder 替换原本的 folder
     content_path(root, f"{effective_folder}/x{extension}")  # 校验文件夹没有离开打开的文件夹
     (workspace(root) / effective_folder).mkdir(parents=True, exist_ok=True)
-    stem = datetime.now().strftime("image-%Y%m%d-%H%M%S")
+    stem = datetime.now().strftime(f"{prefix}-%Y%m%d-%H%M%S")
     for attempt in range(1000):
         name = f"{stem}{'-' + str(attempt) if attempt else ''}{extension}"
         try:
@@ -592,7 +614,7 @@ def api_save_image(data):
         except FileExistsError:
             continue
     else:
-        raise ApiError(409, "Could not find a free file name for the image")
+        raise ApiError(409, f"Could not find a free file name for the {prefix}")
     
     saved = f"{effective_folder}/{name}"
     # ======== 修改结束 ========
@@ -619,7 +641,10 @@ def rewrite_images(html, root, rel):
         target = posixpath.normpath(posixpath.join(folder, unquote(match.group(2))))
         return f'{match.group(1)}/files?root={root_param}&amp;path={quote(target, safe="")}"'
 
-    return re.sub(r'(<img\b[^>]*?\bsrc=")(?![a-zA-Z][a-zA-Z0-9+.-]*:|/|#)([^"]+)"', replace, html)
+    def replace_tag(match):  # 视频和录音也一样：<video src>、<source src>，还有视频封面 poster
+        return re.sub(r'(\s(?:src|poster)=")(?![a-zA-Z][a-zA-Z0-9+.-]*:|/|#)([^"]+)"', replace, match.group(0))
+
+    return re.sub(r"<(?:img|video|audio|source)\b[^>]*>", replace_tag, html)
 
 
 def api_render(data):
@@ -719,6 +744,67 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_raw(self, url_path):
+        """预览 HTML 文件时，它用相对路径引用的图片、样式、字体，以及在预览里点进去的别的网页。
+        地址是 /raw/<编码后的打开的文件夹>/<相对路径>，这样网页里的相对路径不用改就能用。"""
+        parts = url_path.split("/", 3)
+        if len(parts) < 4:
+            raise ApiError(404, "File not found")
+        try:
+            token = parts[2]
+            root = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8")
+        except ValueError:
+            raise ApiError(400, "Invalid folder")
+        path = content_path(root, unquote(parts[3]))
+        content_type = RAW_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or ""
+        shown = content_type.startswith(("image/", "video/", "audio/", "font/")) or content_type in ("text/css", "text/html")
+        if not shown:  # 脚本和其他文件不给：预览里本来就不运行脚本
+            raise ApiError(403, "This kind of file is not shown in the preview")
+        if not path.is_file():
+            raise ApiError(404, "File not found")
+        self.send_file(path, content_type, RAW_SECURITY_POLICY)
+
+    def send_file(self, path, content_type, security_policy=FILE_SECURITY_POLICY):
+        """按浏览器要的范围发送文件：视频拖动进度条时只要中间一段，也不用把整个大文件读进内存。"""
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip())
+        if wanted and (wanted.group(1) or wanted.group(2)):
+            if wanted.group(1):
+                start = int(wanted.group(1))
+                end = min(int(wanted.group(2)), size - 1) if wanted.group(2) else size - 1
+            else:  # bytes=-500：最后 500 个字节
+                start = max(size - int(wanted.group(2)), 0)
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        partial = (start, end) != (0, size - 1)
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", security_policy)
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            with open(path, "rb") as file:
+                file.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = file.read(min(left, 1024 * 1024))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except ConnectionError:  # 拖动进度条时浏览器会中途断开上一个请求，这很正常
+            self.close_connection = True
+
     def send_json(self, status, data):
         self.send_body(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
@@ -777,14 +863,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, api_unused_images(query.get("root"), query.get("path")))
         elif url.path == "/api/file":
             self.send_json(200, api_read(query.get("root"), query.get("path")))
+        elif url.path == "/api/mtime":
+            self.send_json(200, api_mtime(query.get("root"), query.get("path")))
         elif url.path == "/files":
             path = content_path(query.get("root"), query.get("path"))
             content_type = mimetypes.guess_type(path.name)[0] or ""
-            if not content_type.startswith("image/"):  # 预览只需要图片，其他文件不对外提供
-                raise ApiError(403, "Only images can be read")
+            if not content_type.startswith(("image/", "video/", "audio/")):  # 预览只需要图片和音视频，其他文件不对外提供
+                raise ApiError(403, "Only images, videos and audio can be read")
             if not path.is_file():
                 raise ApiError(404, "File not found")
-            self.send_body(200, path.read_bytes(), content_type, FILE_SECURITY_POLICY)
+            self.send_file(path, content_type)
+        elif url.path.startswith("/raw/"):
+            self.send_raw(url.path)
         else:
             raise ApiError(404, "Page not found")
 
