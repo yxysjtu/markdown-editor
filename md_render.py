@@ -15,6 +15,7 @@ from urllib.parse import parse_qs
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline.state_inline import Delimiter, Scanned, StateInline
+from markdown_it.token import Token
 from mdit_py_plugins.anchors import anchors_plugin
 from mdit_py_plugins.container import container_plugin
 from mdit_py_plugins.dollarmath import dollarmath_plugin
@@ -356,6 +357,104 @@ def mark_post_process(state):
             _mark_pairs(state, meta["delimiters"])
 
 
+# ---------- 调用别的文件 @[file](路径) ----------
+# 单独一行写 @[file](_moments/26.12.24.md)，那个文件的内容显示在这里。路径有空格也可以直接写。
+# 这个文件不读写文件，内容由 env["include"](路径) 给出（见 doc_render.include_files）；没给时原样显示成文字
+FILE_LINE = re.compile(r"@\[file\]\(\s*(?:<([^<>]+)>|(\S.*?))\s*\)\s*$", re.I)
+
+
+def file_block(state, start, end, silent):
+    if state.sCount[start] - state.blkIndent >= 4 or "include" not in state.env:  # 缩进四格是代码块
+        return False
+    match = FILE_LINE.match(state.src[state.bMarks[start] + state.tShift[start]:state.eMarks[start]])
+    if not match:
+        return False
+    if silent:
+        return True
+    token = state.push("include", "div", 0)
+    token.map = [start, start + 1]
+    token.attrSet("class", "include")
+    token.meta = {"path": match.group(1) or match.group(2)}
+    state.line = start + 1
+    return True
+
+
+def render_include(renderer, tokens, index, options, env):
+    token = tokens[index]
+    return f'<div{renderer.renderAttrs(token)}>\n{env["include"](token.meta["path"])}</div>\n'
+
+
+# ---------- 朋友圈 ::: moments ----------
+# ::: moments 21:30 · 斯德哥尔摩      后面的文字（可以不写）显示在最下面，像朋友圈的时间和地点
+# 配文
+# ![](a.jpg)                          挨着的图片排成格子，中间隔了文字就分成两组
+# :::
+# 列数和朋友圈一样：1 张显示整张图，4 张排成 2×2，其他每行 3 张。也可以自己定：::: moments cols=2
+MOMENTS = re.compile(r"moments(?=\s|$)")
+MOMENTS_COLUMNS = re.compile(r"(?:^|\s)cols=(\d{1,2})(?=\s|$)")
+MAX_MOMENTS_COLUMNS = 6
+
+
+def photo_cells(children):
+    """一行里的每张图各占一格，图片外面的链接一起带上。"""
+    cells, link = [], None
+    for child in children:
+        if child.type == "link_open":
+            link = [child]
+        elif child.type == "link_close":
+            if link and len(link) > 1:
+                cells.append(link + [child])
+            link = None
+        elif child.type == "image":
+            if link is None:
+                cells.append([child])
+            else:
+                link.append(child)
+    return cells
+
+
+def moments(state):
+    """把 ::: moments 里挨着的图片合成一个格子。要在给图片编号之前运行，朋友圈的图不编号。"""
+    tokens, columns, index = [], [], 0  # columns：外面有几层 moments，每层写的列数
+    while index < len(state.tokens):
+        token = state.tokens[index]
+        if token.type == "container_moments_open":
+            match = MOMENTS_COLUMNS.search(token.info)
+            columns.append(min(max(int(match.group(1)), 1), MAX_MOMENTS_COLUMNS) if match else None)
+        elif token.type == "container_moments_close" and columns:
+            columns.pop()
+        inline = state.tokens[index + 1] if index + 1 < len(state.tokens) else None
+        if not columns or token.type != "paragraph_open" or inline.type != "inline" or not is_image_line(inline.children or []):
+            tokens.append(token)
+            index += 1
+            continue
+        if not tokens or tokens[-1].type != "photo_grid" or tokens[-1].level != token.level:
+            grid = Token("photo_grid", "div", 0, block=True, level=token.level, map=token.map)
+            grid.meta = {"cells": [], "columns": columns[-1]}
+            tokens.append(grid)
+        tokens[-1].meta["cells"] += photo_cells(inline.children)
+        index += 3
+    state.tokens = tokens
+
+
+def render_photo_grid(renderer, tokens, index, options, env):
+    cells, columns = tokens[index].meta["cells"], tokens[index].meta["columns"]
+    kind = " photo-single" if len(cells) == 1 and not columns else "" if columns else " photo-auto"
+    columns = columns or {1: 1, 4: 2}.get(len(cells), 3)
+    images = "".join(f'<div class="photo">{renderer.renderInline(cell, options, env)}</div>' for cell in cells)
+    return f'<div class="photo-grid{kind}" style="--photo-columns: {columns}">{images}</div>\n'
+
+
+def render_moments(renderer, tokens, index, options, env):
+    token = tokens[index]
+    if token.nesting == 1:
+        token.attrSet("class", "moments")
+        env.setdefault("moments_notes", []).append(MOMENTS_COLUMNS.sub(" ", MOMENTS.sub("", token.info.strip(), count=1)).strip())
+        return renderer.renderToken(tokens, index, options, env)
+    note = env["moments_notes"].pop()
+    return (f'<p class="moments-note">{escape_html(note)}</p>\n' if note else "") + "</div>\n"
+
+
 # 一行只有图片、录音、视频这类标签（Typora 写的 <img src=... style="zoom:50%"> 就是这样），
 # 或者只有结束标签（</details> 后面直接接着写列表），或者是折叠块的开头 <details> 和 <summary>标题</summary>
 # （里面紧接着写 Markdown，不空行）
@@ -392,16 +491,22 @@ def make_markdown():
         .use(footnote_plugin)
         .use(tasklists_plugin)
         .use(anchors_plugin, max_level=4)
+        .use(container_plugin, name="moments", render=render_moments,
+             validate=lambda params, *_: bool(MOMENTS.match(params.strip())))
     )
     md.inline.ruler.after("strikethrough", "mark", mark_tokenize)
     md.inline.ruler2.after("strikethrough", "mark", mark_post_process)
     md.core.ruler.push("strip_quote_markers", strip_quote_markers)
     md.core.ruler.after("inline", "split_lines", split_lines)
-    md.core.ruler.after("split_lines", "replace_emoji", replace_emoji)
+    md.core.ruler.after("split_lines", "moments", moments)
+    md.core.ruler.after("moments", "replace_emoji", replace_emoji)
     md.core.ruler.after("replace_emoji", "autocorrect", autocorrect)  # frontmatter 写 autocorrect: true 时才生效
     md.block.ruler.before("paragraph", "video", video_block, {"alt": ["paragraph"]})
+    md.block.ruler.before("paragraph", "include", file_block, {"alt": ["paragraph"]})
     md.block.ruler.before("html_block", "tag_line", tag_line)
     md.add_render_rule("video", render_video)
+    md.add_render_rule("photo_grid", render_photo_grid)
+    md.add_render_rule("include", render_include)
     md.core.ruler.push("add_line_numbers", add_line_numbers)
     md.cjk_emphasis = True  # 中文里的粗体，见 _scan_delims_cjk
     return md
